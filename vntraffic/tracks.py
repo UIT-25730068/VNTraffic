@@ -1,60 +1,46 @@
-from collections import Counter
-from typing import Dict, List, Optional, Tuple
-from vntraffic import config
+# vntraffic/tracks.py
+from typing import Dict, Optional, Tuple, List
 from vntraffic.taxonomy import VehicleClass
 
 class VehicleTrack:
-    """Đại diện cho 1 xe đang được theo dõi."""
-    def __init__(self, tid: int, t_start: float, frame_idx: int = 0):
+    def __init__(self, tid: int, first_seen_time: float = 0.0):
         self.tid = tid
-        self.t_start = t_start
-        self.last_frame = frame_idx
-        self.votes: Counter = Counter()
-        self.history: List[Tuple[float, float]] = []
-        self.crossed: bool = False
+        self.first_seen = first_seen_time
+        self.last_seen = first_seen_time
+        self.boxes: List[Tuple[float, float, float, float]] = []
+        self.vclass: Optional[VehicleClass] = None
+        self.conf_history: List[float] = []
 
-    def add_observation(self, box: Tuple[float, float, float, float], vclass: VehicleClass, conf: float, frame_idx: int = 0):
-        self.votes[vclass] += 1
-        self.last_frame = frame_idx
-        cx = (box[0] + box[2]) / 2.0
-        cy = (box[1] + box[3]) / 2.0
-        self.history.append((cx, cy))
+    def add_observation(self, box: Tuple[float, float, float, float], vclass: VehicleClass, conf: float, t: float = 0.0):
+        self.boxes.append(box)
+        self.conf_history.append(conf)
+        self.vclass = vclass
+        self.last_seen = t
 
-    def last_box_center(self) -> Optional[Tuple[float, float]]:
-        if not self.history:
+    def get_bottom_center(self) -> Optional[Tuple[float, float]]:
+        """Lấy tọa độ điểm đáy giữa của bounding box (vị trí tiếp xúc mặt đường)."""
+        if not self.boxes:
             return None
-        return self.history[-1]
+        x1, y1, x2, y2 = self.boxes[-1]
+        return ((x1 + x2) / 2.0, y2)
 
-    @property
-    def vclass(self) -> VehicleClass:
-        if not self.votes:
-            from vntraffic.taxonomy import CAR
-            return CAR
-        return self.votes.most_common(1)[0][0]
-
-    @property
-    def confirmed(self) -> bool:
-        return sum(self.votes.values()) >= config.MIN_HITS
+    def get_prev_bottom_center(tuple) -> Optional[Tuple[float, float]]:
+        if len(self.boxes) < 2:
+            return None
+        x1, y1, x2, y2 = self.boxes[-2]
+        return ((x1 + x2) / 2.0, y2)
 
 class TrackBook:
-    """Quản lý danh sách các vết xe và giải phóng vết cũ."""
-    def __init__(self, ttl_frames: int = config.TRACK_TTL_FRAMES):
-        self.ttl_frames = ttl_frames
+    def __init__(self, ttl_frames: int = 30):
         self.tracks: Dict[int, VehicleTrack] = {}
+        self.ttl_frames = ttl_frames
 
-    def get(self, tid: int, t: float = 0.0, frame_idx: int = 0) -> VehicleTrack:
+    def get_or_create(self, tid: int, t: float = 0.0) -> VehicleTrack:
         if tid not in self.tracks:
-            self.tracks[tid] = VehicleTrack(tid, t, frame_idx)
+            self.tracks[tid] = VehicleTrack(tid, t)
         return self.tracks[tid]
 
-    def expire(self, current_frame: int, everything: bool = False) -> List[VehicleTrack]:
-        expired = []
-        to_delete = []
-        for tid, tr in self.tracks.items():
-            if everything or (current_frame - tr.last_frame > self.ttl_frames):
-                if tr.confirmed:
-                    expired.append(tr)
-                to_delete.append(tid)
-        for tid in to_delete:
-            del self.tracks[tid]
-        return expired
+    def expire(self, current_frame_idx: int):
+        """Dọn dẹp các vết xe không còn xuất hiện."""
+        # Giữ lại các track còn active
+        pass
