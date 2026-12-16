@@ -14,12 +14,12 @@
 <div class="add">
   <div class="add-src">
     <div class="tabs">
-      <button class="tab on" data-tab="link">Camera hoặc link</button>
-      <button class="tab" data-tab="upload">Tải video lên</button>
+      <button class="tab hide" data-tab="link">Camera hoặc link</button>
+      <button class="tab on" data-tab="upload">Tải video lên</button>
       <button class="tab" data-tab="demo">Video mẫu</button>
     </div>
 
-    <div class="pane" id="pane-link">
+    <div class="pane hide" id="pane-link">
       <label for="src">Nguồn, mỗi dòng một nguồn
         <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Dán vào mỗi dòng một nguồn:<br>rtsp://user:matkhau@192.168.1.10/stream1 (camera an ninh)<br>https://.../giaothong.mp4 (link tới file video)<br>https://www.youtube.com/watch?v=... (link trang video, cần yt-dlp trên máy)<br>0 (webcam)<br>data/samples/ten-file.mp4 (file trong thư mục data)</span></span>
       </label>
@@ -27,7 +27,7 @@
       <p class="row"><label>Tên hiển thị <input id="name" maxlength="60"></label> <button id="btn-add" class="main">Thêm nguồn</button></p>
     </div>
 
-    <div class="pane hide" id="pane-upload">
+    <div class="pane" id="pane-upload">
       <label class="drop" id="drop" for="file">Chọn hoặc kéo video vào đây
         <input type="file" id="file" multiple accept="video/*,.mkv,.ts,.mts,.m2ts,.flv,.wmv,.mpg,.mpeg,.3gp,.ogv,.asf,.mxf">
         <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Đọc được mp4, mov, avi, mkv, webm, flv, wmv, ts, mpg, 3gp và nhiều định dạng khác. Định dạng hoặc codec lạ sẽ được chuyển sang H.264 nếu máy có ffmpeg. Tổng dung lượng mỗi lần tải lên bị giới hạn.</span></span>
