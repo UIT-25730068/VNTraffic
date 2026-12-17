@@ -173,8 +173,8 @@ function updateTile(t, s) {
     setRow(t, 'in', 'Trong khung', kv(s.trong_khung)),
     setRow(t, 'all', 'Tổng đã thấy', kv(s.xe_theo_loai)),
     setRow(t, 'cross', 'Qua vạch', kv(s.qua_vach)),
-    setRow(t, 'plate', 'Biển', s.so_bien + ' đọc được, ' + s.so_bien_chup + ' đã chụp' + (s.bien_gan_nhat ? ', gần nhất ' + s.bien_gan_nhat : '')),
   ];
+  if (s.so_bien !== undefined) keep.push(setRow(t, 'plate', 'Biển', s.so_bien + ' đọc được, ' + s.so_bien_chup + ' đã chụp' + (s.bien_gan_nhat ? ', gần nhất ' + s.bien_gan_nhat : '')));
   if (tn.do_net !== undefined) {
     keep.push(setRow(t, 'enh', 'Tăng nét', 'độ nét ' + tn.do_net + ', sáng ' + tn.do_sang + (tn.applied.length ? ', đang sửa: ' + tn.applied.join(', ') : ', khung đạt, không cần sửa'),
       'Độ nét cao là ảnh nét. Hệ thống đo từng khung và chỉ sửa độ sáng, tương phản hoặc độ nét khi thấy cần.'));
@@ -208,8 +208,9 @@ function updateTile(t, s) {
 
 function renderSummary(stats) {
   const names = Object.keys(stats.xe_theo_loai);
-  const head = [el('th', { text: 'Tổng xe' }), el('th', { text: 'Biển đọc được' })];
-  const body = [el('td', { text: String(stats.tong_xe) }), el('td', { text: String(stats.so_bien) })];
+  const head = [el('th', { text: 'Tổng xe' })];
+  const body = [el('td', { text: String(stats.tong_xe) })];
+  if (stats.so_bien !== undefined) { head.push(el('th', { text: 'Biển đọc được' })); body.push(el('td', { text: String(stats.so_bien) })); }
   names.forEach((n) => {
     const sw = el('span', { class: 'sw' }); sw.style.background = legend[n] || '#888';   // CSSOM: được CSP cho phép
     head.push(el('th', {}, [sw, n])); body.push(el('td', { text: String(stats.xe_theo_loai[n]) }));
