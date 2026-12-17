@@ -64,6 +64,6 @@ table.rep td:first-child{color:#444;white-space:nowrap;width:1%}
 
 .flag{display:inline-block;margin:.2em 0;padding:.1em .6em;background:#c00;color:#fff;font-weight:600}
 .flag.den{background:#a0a}
-.sig{padding:.3em .6em;border-top:1px solid #ddd;font-size:.85em;display:flex;flex-wrap:wrap;gap:.4em;align-items:center}.sig input[type=text]{width:8em}
+.sig{padding:.3em .6em;border-top:1px solid #ddd;font-size:.85em;display:flex;flex-wrap:wrap;gap:.4em;align-items:center}.sig input[type=text]{width:8em}.sig.hide{display:none}
 .screen img.pick{cursor:crosshair}
 .screen{position:relative}.guide{position:absolute;left:0;right:0;height:0;border-top:2px dashed #f0f;pointer-events:none}
