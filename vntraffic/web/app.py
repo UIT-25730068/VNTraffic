@@ -122,6 +122,7 @@ def create_app(hub: Hub, auth: tuple[str, str] | None = None, allow_any_file: bo
         who = request.client.host if request.client else '?'
         host = urlsplit('//' + request.headers.get('host', '')).hostname or ''
         origin = request.headers.get('origin')
+        clen = request.headers.get('content-length', '')
         if allowed_hosts is not None and host not in allowed_hosts:
             resp = reject(400, 'Host không hợp lệ')
         elif expected is not None and request.url.path != '/api/health' and limiter.blocked(who):
@@ -136,12 +137,13 @@ def create_app(hub: Hub, auth: tuple[str, str] | None = None, allow_any_file: bo
                 or (origin is not None and urlsplit(origin).netloc != request.headers.get('host'))
                 or request.headers.get('sec-fetch-site', 'same-origin') not in ('same-origin', 'none')):
             resp = reject(403, 'Yêu cầu ghi bị từ chối (thiếu X-Traffic hoặc khác nguồn gốc)')
-        elif request.url.path == '/api/upload' and not request.headers.get('content-length'):
-            resp = reject(411, 'Tải lên phải kèm Content-Length (không nhận kiểu chunked)')
-        elif request.url.path == '/api/upload' and int(request.headers.get('content-length') or 0) > max_bytes + (1 << 20):
+        elif request.url.path == '/api/upload' and not (clen.isascii() and clen.isdigit()):
+            resp = reject(411, 'Tải lên phải kèm Content-Length hợp lệ (không nhận kiểu chunked)')
+        elif request.url.path == '/api/upload' and int(clen) > max_bytes + (1 << 20):
             resp = reject(413, f"Tổng dung lượng mỗi lần tải lên tối đa {max_upload_mb} MB")
         else:
             resp = await call_next(request)
+        resp.headers.setdefault('Cache-Control', 'no-store')              # trạng thái, ảnh biển, khung hình: không cho proxy hay trình duyệt lưu
         resp.headers['X-Content-Type-Options'] = 'nosniff'
         resp.headers['Referrer-Policy'] = 'no-referrer'
         resp.headers['Cross-Origin-Resource-Policy'] = 'same-origin'      # trang khác không nhúng được ảnh biển
