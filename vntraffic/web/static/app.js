@@ -271,6 +271,7 @@ async function refreshPlates() {
     const r = await fetch('/api/plates?page=' + pg.page + '&per_page=' + pg.per + '&sid=' + pg.sid);
     const p = await r.json();
     pg.page = p.page;
+    $('plate-sec').classList.toggle('hide', p.total === 0 && pg.sid === 0);      // chưa có biển nào thì ẩn cả mục; đang lọc theo luồng thì vẫn hiện để đổi lại "Tất cả"
     const sig = p.page + '|' + p.items.map((i) => i.sid + ':' + i.track_id + ':' + i.ver + ':' + i.bien_so + ':' + i.bien_thung + ':' + i.nguoc_chieu + ':' + i.vuot_den_do + ':' + i.loai).join(',');
     if (sig !== pg.sig) { pg.sig = sig; $('plates').replaceChildren(...p.items.map(plateCard)); }     // không dựng lại khi không đổi
     renderPager(p);
