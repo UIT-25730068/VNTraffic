@@ -1,0 +1,96 @@
+import unittest
+
+import numpy as np
+
+from vntraffic.analyzer import TrafficAnalyzer
+from vntraffic.detection import Detection
+from vntraffic.direction import FixedFlow, FlowRule, LearnedFlow
+from vntraffic.geometry import CountingLine
+from vntraffic.taxonomy import CAR
+
+
+class SequenceDetector:
+    def __init__(self, detections):
+        self.detections = iter(detections)
+
+    def detect(self, frame):
+        return next(self.detections)
+
+
+def detection(track_id, x, y=50):
+    return Detection(track_id, (x - 5, y - 10, x + 5, y), 0.9, CAR)
+
+
+class FlowRuleTests(unittest.TestCase):
+    def setUp(self):
+        self.rule = FlowRule(FixedFlow(1, 0))
+
+    def frame(self, time, point):
+        self.rule.begin_frame(time)
+        if point is not None:
+            return self.rule.is_wrong_way(1, point, box_height=10)
+        return False
+
+    def test_requires_three_consecutive_opposite_checks(self):
+        results = [self.frame(t, (x, 20)) for t, x in enumerate([60, 54, 48, 42, 36, 30])]
+        self.assertEqual(results, [False, False, False, False, True, True])
+
+    def test_short_motion_resets_streak(self):
+        results = [self.frame(t, (x, 20)) for t, x in enumerate([60, 46, 42, 56, 45, 43, 40])]
+        self.assertEqual(results, [False, False, False, False, False, False, True])
+
+    def test_gap_jump_and_video_rewind_restart_the_trajectory(self):
+        for time, point in [(3, None), (3, (10, 20)), (0, (42, 20))]:
+            with self.subTest(time=time, point=point):
+                self.setUp()
+                for idx, x in enumerate([60, 46, 42]):
+                    self.assertFalse(self.frame(idx, (x, 20)))
+                self.assertFalse(self.frame(time, point))
+                new_x = point[0] - 4 if point else 38
+                self.assertFalse(self.frame(time + 1, (new_x, 20)))
+
+    def test_across_the_flow_is_not_wrong_way(self):
+        self.assertFalse(any(self.frame(t, (60, 10 + t * 8)) for t in range(6)))
+
+
+class LearnedFlowTests(unittest.TestCase):
+    def test_learns_only_after_twelve_distinct_tracks(self):
+        flow = LearnedFlow()
+        for _ in range(20):
+            flow.observe(0, (0, 10))
+        for track_id in range(1, 11):
+            flow.observe(track_id, (0, 5))
+        self.assertIsNone(flow.direction)
+        flow.observe(11, (0, 15))
+        self.assertEqual(flow.direction, (0, 1))
+
+    def test_balanced_road_has_no_dominant_direction(self):
+        flow = LearnedFlow()
+        for track_id in range(12):
+            flow.observe(track_id, (-1 if track_id % 2 else 1, 0))
+        self.assertIsNone(flow.direction)
+
+
+class AnalyzerFlowTests(unittest.TestCase):
+    def test_detects_wrong_way_and_preserves_line_counts(self):
+        frames = [
+            [detection(1, x), detection(2, 80 + 6 * t),
+             detection(3, 70, 11 + 6 * t)]
+            for t, x in enumerate([60, 54, 48, 42, 36, 30])
+        ]
+        image = np.zeros((60, 140, 3), dtype=np.uint8)
+        line = CountingLine((0, 20), (140, 20))
+        with_flow = TrafficAnalyzer(SequenceDetector(frames), line, flow_rule=FlowRule(FixedFlow(1, 0)))
+        default = TrafficAnalyzer(SequenceDetector(frames), line)
+        for t in range(len(frames)):
+            views = with_flow.process(image, t)
+            default_views = default.process(image, t)
+            self.assertEqual([view.wrong_way for view in views], [t >= 4, False, False])
+            self.assertFalse(any(view.wrong_way for view in default_views))
+        self.assertEqual(with_flow.wrong_way_tracks, {1})
+        self.assertEqual(with_flow.crossings, default.crossings)
+        self.assertEqual(sum(with_flow.crossings.values()), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()
