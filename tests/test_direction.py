@@ -1,12 +1,16 @@
 import unittest
+from unittest.mock import patch
 
 import numpy as np
+from fastapi.testclient import TestClient
 
 from vntraffic.analyzer import TrafficAnalyzer
 from vntraffic.detection import Detection
 from vntraffic.direction import FixedFlow, FlowRule, LearnedFlow
 from vntraffic.geometry import CountingLine
 from vntraffic.taxonomy import CAR
+from vntraffic.web.app import create_app
+from vntraffic.web.hub import Hub, TrafficWorker
 
 
 class SequenceDetector:
@@ -90,6 +94,26 @@ class AnalyzerFlowTests(unittest.TestCase):
         self.assertEqual(with_flow.wrong_way_tracks, {1})
         self.assertEqual(with_flow.crossings, default.crossings)
         self.assertEqual(sum(with_flow.crossings.values()), 1)
+
+
+class WebFlowTests(unittest.TestCase):
+    def test_flow_is_validated_and_configured_per_source(self):
+        hub = Hub()
+        headers = {'X-Traffic': '1'}
+        with TestClient(create_app(hub)) as client, patch.object(TrafficWorker, 'run'):
+            invalid = client.post('/api/sources', data={'value': '0', 'flow': 'diagonal'}, headers=headers)
+            self.assertEqual(invalid.status_code, 400)
+            self.assertEqual(hub.workers, {})
+
+            enabled = client.post('/api/sources', data={'value': '0', 'flow': 'auto'}, headers=headers)
+            disabled = client.post('/api/sources', data={'value': '1'}, headers=headers)
+            self.assertEqual(enabled.status_code, 200)
+            self.assertEqual(disabled.status_code, 200)
+            first, second = client.get('/api/status').json()['sources']
+            self.assertEqual(hub.workers[first['sid']].options.flow, 'auto')
+            self.assertEqual(hub.workers[second['sid']].options.flow, 'off')
+            self.assertEqual(first['nguoc_chieu'], 0)
+            self.assertNotIn('nguoc_chieu', second)
 
 
 if __name__ == '__main__':

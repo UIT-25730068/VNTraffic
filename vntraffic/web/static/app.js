@@ -193,9 +193,9 @@ function updateTile(t, s) {
       'Màu đèn nhận được và nguồn tín hiệu đang dùng (nhìn đèn, lịch, thủ công). Chỉ khi đèn đỏ và xe cắt vạch dừng theo chiều tiến mới tính vượt đèn đỏ.'));
     keep.push(setRow(t, 'red', 'Vượt đèn đỏ', kv(s.vuot_den_do)));
   }
-  if (s.tuy_chon && s.tuy_chon.flow !== 'off') {
-    keep.push(setRow(t, 'wrong', 'Đi ngược chiều', kv(s.nguoc_chieu) + (s.chieu_dung ? ' (chiều đúng: ' + s.chieu_dung + ')' : ''),
-      'Xe đi ngược hướng đã chọn. Chế độ tự học cần vài xe đầu tiên để xác định chiều chủ đạo; đường hai chiều thì không kết luận.'));
+  if (s.nguoc_chieu !== undefined) {
+    keep.push(setRow(t, 'wrong', 'Đi ngược chiều', s.nguoc_chieu + ' xe',
+      'Chỉ dùng trên đường một chiều hoặc khi camera nhìn một chiều xe chạy. Chế độ tự học cần ít nhất 12 xe để xác định chiều chủ đạo.'));
   }
   if (s.bo_khung) {
     keep.push(setRow(t, 'skip', 'Đã bỏ khung', s.bo_khung + ' khung (' + Math.round(100 * s.bo_khung / Math.max(s.frames, 1)) + '%)',

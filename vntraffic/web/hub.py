@@ -21,6 +21,7 @@ import cv2
 from .. import config
 from ..analyzer import TrafficAnalyzer
 from ..config import AnalyzerOptions
+from ..direction import FixedFlow, FlowRule, LearnedFlow
 from ..geometry import CountingLine
 from ..models import ModelHub
 from ..sources import open_source
@@ -30,6 +31,7 @@ from .utils import is_inside, is_live_source, is_url, mask_url, safe_err, strip_
 
 WEB_OUT = config.OUT_DIR / 'web'
 UPLOAD_DIR = config.DATA_DIR / 'uploads'
+FLOW_VECTORS = {'down': (0, 1), 'up': (0, -1), 'left': (-1, 0), 'right': (1, 0)}
 MAX_SOURCES = 16             # số nguồn chạy cùng lúc trên web
 MAX_SKIP = 4                 # tối đa ngần ấy khung bỏ qua mỗi lần khi phát tốc độ thật mà máy không theo kịp
 
@@ -87,6 +89,8 @@ class TrafficWorker(BaseWorker):
         d = self.base_info()
         d.update({'mode': 'traffic', 'xe_theo_loai': dict(self.counts()), 'trong_khung': dict(self.in_frame),
                   'qua_vach': {f"{k[0]} ({k[1]})": v for k, v in (list(a.crossings.items()) if a else [])}})
+        if self.options.flow != 'off':
+            d['nguoc_chieu'] = len(a.wrong_way_tracks) if a is not None else 0
         return d
 
     def run(self):
@@ -102,7 +106,13 @@ class TrafficWorker(BaseWorker):
             reader.cap.release()
             return
         try:
-            self.analyzer = TrafficAnalyzer(self.hub.models.detector(self.options), None)   # vạch đếm đặt theo khung đầu tiên
+            direction = self.options.flow
+            flow_rule = None
+            if direction != 'off':
+                flow = LearnedFlow() if direction == 'auto' else FixedFlow(*FLOW_VECTORS[direction])
+                flow_rule = FlowRule(flow)
+            # Vạch đếm đặt theo khung đầu tiên.
+            self.analyzer = TrafficAnalyzer(self.hub.models.detector(self.options), None, flow_rule=flow_rule)
         except BaseException as e:               # thiếu model / không tải được
             self.status, self.error = 'error', f"Lỗi khởi tạo mô hình: {safe_err(e)}"
             reader.cap.release()
@@ -192,6 +202,8 @@ class Hub:
                 setattr(o, k, v)
         if o.detector not in ('coco', 'vn'):
             raise ValueError("Detector phải là coco hoặc vn")
+        if o.flow not in ('off', 'auto', *FLOW_VECTORS):
+            raise ValueError("Chiều lưu thông không hợp lệ")
         return o
 
     def add_source(self, value: str, name: str = '', realtime: bool = False, loop: bool = False,
