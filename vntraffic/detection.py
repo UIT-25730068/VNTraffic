@@ -1,3 +1,4 @@
+# vntraffic/detection.py
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import List, Tuple
@@ -18,15 +19,22 @@ class VehicleDetector(ABC):
         pass
 
 class YoloTracker(VehicleDetector):
-    def __init__(self, model_name: str, mapper: LabelMapper, conf: float = 0.25):
-        self.model = YOLO(model_name)
+    def __init__(self, model_path: str, mapper: LabelMapper, conf: float = 0.25):
+        self.model = YOLO(model_path)
         self.mapper = mapper
         self.conf = conf
 
     def detect(self, frame: np.ndarray) -> List[Detection]:
-        results = self.model.track(frame, persist=True, tracker="bytetrack.yaml", verbose=False, conf=self.conf)
-        detections = []
+        # Gợi ý: Dùng persist=True để ByteTrack duy trì ID qua các khung hình
+        results = self.model.track(
+            frame, 
+            persist=True, 
+            tracker="bytetrack.yaml", 
+            conf=self.conf, 
+            verbose=False
+        )
         
+        detections = []
         if not results or len(results) == 0:
             return detections
 
@@ -39,13 +47,16 @@ class YoloTracker(VehicleDetector):
         clss = res.boxes.cls.cpu().numpy().astype(int)
         confs = res.boxes.conf.cpu().numpy()
 
-        names = res.names
         for box, tid, cls_id, conf in zip(boxes, track_ids, clss, confs):
-            raw_name = names.get(cls_id, "")
-            vclass = self.mapper.map(raw_name)
+            raw_label = res.names.get(cls_id, "")
+            vclass = self.mapper.map(raw_label)
             if vclass:
-                detections.append(Detection(track_id=int(tid), box=tuple(box), conf=float(conf), vclass=vclass))
-
+                detections.append(Detection(
+                    track_id=int(tid), 
+                    box=tuple(box), 
+                    conf=float(conf), 
+                    vclass=vclass
+                ))
         return detections
 
 class VnDetector(YoloTracker):

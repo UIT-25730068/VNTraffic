@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Giao thông Việt Nam</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<h1>Giao thông Việt Nam</h1>
+<p class="meta">Thiết bị tính toán: __DEVICE__. Tối đa __MAX__ luồng cùng lúc.</p>
+
+<h2>Thêm nguồn</h2>
+<div class="add">
+  <div class="add-src">
+    <div class="tabs">
+      <button class="tab hide" data-tab="link">Camera hoặc link</button>
+      <button class="tab on" data-tab="upload">Tải video lên</button>
+      <button class="tab" data-tab="demo">Video mẫu</button>
+    </div>
+
+    <div class="pane hide" id="pane-link">
+      <label for="src">Nguồn, mỗi dòng một nguồn
+        <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Dán vào mỗi dòng một nguồn:<br>rtsp://user:matkhau@192.168.1.10/stream1 (camera an ninh)<br>https://.../giaothong.mp4 (link tới file video)<br>https://www.youtube.com/watch?v=... (link trang video, cần yt-dlp trên máy)<br>0 (webcam)<br>data/samples/ten-file.mp4 (file trong thư mục data)</span></span>
+      </label>
+      <textarea id="src" rows="4" spellcheck="false"></textarea>
+      <p class="row"><label>Tên hiển thị <input id="name" maxlength="60"></label> <button id="btn-add" class="main">Thêm nguồn</button></p>
+    </div>
+
+    <div class="pane" id="pane-upload">
+      <label class="drop" id="drop" for="file">Chọn hoặc kéo video vào đây
+        <input type="file" id="file" multiple accept="video/*,.mkv,.ts,.mts,.m2ts,.flv,.wmv,.mpg,.mpeg,.3gp,.ogv,.asf,.mxf">
+        <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Đọc được mp4, mov, avi, mkv, webm, flv, wmv, ts, mpg, 3gp và nhiều định dạng khác. Định dạng hoặc codec lạ sẽ được chuyển sang H.264 nếu máy có ffmpeg. Tổng dung lượng mỗi lần tải lên bị giới hạn.</span></span>
+      </label>
+      <p class="row"><span id="file-count"></span> <button id="btn-up" class="main">Tải lên và phân tích</button></p>
+    </div>
+
+    <div class="pane hide" id="pane-demo">
+      <p>Video mẫu: <span id="samples">...</span>
+        <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Video mẫu trong thư mục data/samples được phát lặp như camera thật, dùng khi chưa có RTSP.</span></span></p>
+      <p class="row"><label>Số luồng <input type="number" id="demo-n" min="1" max="16" value="2" class="num"></label> <button id="btn-demo" class="main">Thêm luồng demo</button></p>
+    </div>
+    <p id="msg" class="msg" role="status"></p>
+  </div>
+
+  <div class="opts">
+    <h3>Tuỳ chọn phân tích <span class="meta">(áp dụng cho nguồn thêm mới)</span></h3>
+    <div class="optgrid">
+      <fieldset>
+        <legend>Phát hiện xe</legend>
+        <div class="field"><label for="o-detector">Model xe</label>
+          <select id="o-detector"><option value="coco">COCO gốc</option><option value="vn">Việt Nam</option></select>
+          <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Việt Nam: huấn luyện trên camera giao thông TP.HCM, phát hiện xe máy đông và ban đêm tốt hơn nhiều (đo trên 3 clip: nhiều hơn 1,6 đến 3,7 lần). Cần file data/weights/vn_vehicles.pt.<br>COCO gốc: nhanh hơn nhưng bỏ sót nhiều xe máy; có thêm loại xe đạp.</span></span></div>
+        <div class="field hide"><label for="o-imgsz">Chất lượng phát hiện</label>
+          <select id="o-imgsz"><option value="0">Tự chọn</option><option value="640">Nhanh (640)</option><option value="960">Cân bằng (960)</option><option value="1280">Chính xác nhất (1280)</option></select>
+          <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Cỡ ảnh đưa vào model. 640 chạy nhanh nhưng bỏ sót xe nhỏ ở xa. 1280 chính xác nhất nhưng chậm. Máy yếu nên chọn 640 hoặc 960.</span></span></div>
+        <div class="field hide"><label for="o-enhance">Tăng độ nét khi quét</label>
+          <select id="o-enhance"><option value="auto">Tự động</option><option value="on">Luôn bật</option><option value="off">Tắt</option></select>
+          <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Tự động: đo độ nét, độ sáng, tương phản từng khung và chỉ sửa khi cần (video đã nét thì không đụng tới). Chỉ ảnh đưa vào bước phát hiện được tăng nét; chữ biển số vẫn đọc từ ảnh gốc.</span></span></div>
+        <div class="check hide"><label><input type="checkbox" id="o-refine"> Tinh chỉnh loại xe</label>
+          <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Xem kỹ lại ảnh từng xe để nhận thêm taxi, xe van, xe cứu thương, limousine. Chậm hơn đáng kể.</span></span></div>
+      </fieldset>
+
+      <fieldset class="hide">
+        <legend>Biển số</legend>
+        <div class="check"><label><input type="checkbox" id="o-plates" checked> Đọc và chụp biển số</label>
+          <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Tắt đi nếu chỉ cần đếm và phân loại xe: nhanh hơn rõ rệt. Biển số là dữ liệu cá nhân, chỉ dùng trên video được phép.</span></span></div>
+        <div class="check"><label><input type="checkbox" id="o-deblur"> Khử mờ chuyển động ảnh biển</label>
+          <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Dùng NAFNet để làm rõ biển bị nhoè vệt do xe chạy nhanh. Có kiểm tra an toàn nên kết quả lạ sẽ bị bỏ. Biển quá nhỏ thì không có tác dụng.</span></span></div>
+        <div class="check"><label><input type="checkbox" id="o-body" checked> Đọc số sơn trên thùng xe tải</label>
+          <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Xe tải thường sơn số biển lên thùng hoặc cửa thùng sau. Tìm và đọc dòng chữ đó, chỉ nhận chuỗi đúng mẫu biển Việt Nam. Cần xe tải trong ảnh rộng từ khoảng 140 px và nhìn thấy thùng sau. Chậm thêm khi có xe tải.</span></span></div>
+        <div class="check"><label><input type="checkbox" id="o-ai"> Thêm ảnh biển bằng AI</label>
+          <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Ảnh phóng to bằng Real-ESRGAN. Có thể vẽ sai chữ trên biển nhỏ, chỉ để tham khảo, không dùng làm bằng chứng.</span></span></div>
+      </fieldset>
+
+      <fieldset class="hide">
+        <legend>Chiều xe và đèn đỏ</legend>
+        <div class="field"><label for="o-flow">Chiều đi đúng của đường</label>
+          <select id="o-flow"><option value="off">Không kiểm tra</option><option value="auto">Tự học (đường một chiều)</option><option value="down">Xe đi xuống khung hình</option><option value="up">Xe đi lên khung hình</option><option value="left">Xe đi sang trái</option><option value="right">Xe đi sang phải</option></select>
+          <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Bắt xe đi ngược chiều: xe đi ngược hướng đã chọn (lệch từ 120 độ) sẽ bị khung đỏ, đếm riêng và lưu ảnh.<br>Tự học: lấy chiều của đa số xe, chỉ dùng cho đường một chiều hoặc camera chỉ nhìn một bên dải phân cách. Đường hai chiều thì hệ thống không kết luận.<br>Camera nhìn cả hai chiều xe chạy thì chọn Không kiểm tra, nếu không xe đi đúng chiều ở làn bên kia sẽ bị tính nhầm.</span></span></div>
+        <div class="check"><label><input type="checkbox" id="o-redlight"> Bắt xe vượt đèn đỏ</label>
+          <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Xe cắt vạch dừng theo chiều tiến khi đèn đã đỏ thì được chụp: ảnh toàn cảnh (vạch, đèn, khung xe) và ảnh xe, kèm biển số nếu đọc được. Sau khi thêm nguồn, trên khung video: bấm "Chọn vị trí đèn" rồi bấm vào đèn; bấm "Vạch dừng ngang" rồi bấm 1 điểm (vạch chạy ngang cả khung), hoặc "Vạch chéo" bấm 2 điểm. Chọn xong một luồng thì bấm "Áp cho mọi luồng" nếu cùng camera; luồng thêm sau tự dùng lại đèn và vạch lần trước.<br>Camera không thấy đèn: nhập lịch đèn đỏ theo giây của video, hoặc bấm Đỏ/Xanh thủ công. Rẽ phải khi đèn đỏ không được phân biệt, cần người xem lại ảnh.</span></span></div>
+      </fieldset>
+
+      <fieldset>
+        <legend>Phát video</legend>
+        <div class="check"><label><input type="checkbox" id="o-rt" checked> Phát tốc độ thật</label>
+          <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Bật: video chạy đúng tốc độ, máy không theo kịp thì bỏ bớt khung, hình mượt hơn.<br>Tắt: phân tích đủ mọi khung, chậm hơn nhưng đếm chính xác nhất.</span></span></div>
+        <div class="check"><label><input type="checkbox" id="o-loop"> Phát lặp</label>
+          <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Hết video thì quay lại từ đầu, như camera chạy liên tục.</span></span></div>
+      </fieldset>
+    </div>
+  </div>
+</div>
+
+<h2>Tổng hợp</h2>
+<div id="summary"></div>
+
+<h2>Luồng đang chạy</h2>
+<div id="grid" class="grid cols-1"></div>
+<p id="empty" class="meta">Chưa có luồng nào.</p>
+
+<div class="hide" id="plate-sec">
+<h2>Biển số đã chụp
+  <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Ảnh biển được cập nhật khi thấy biển rõ hơn. Ảnh làm nét chỉ để người xem; chữ được đọc từ ảnh gốc và ảnh ghép nhiều khung. Ảnh AI có thể sai chữ.<br>Biển số và ảnh biển là dữ liệu cá nhân: chỉ dùng trên video được phép, tự xoá sau 30 ngày.</span></span>
+</h2>
+<p class="row">
+  <label>Luồng <select id="p-sid"><option value="0">Tất cả</option></select></label>
+  <label>Mỗi trang <select id="p-per"><option>8</option><option selected>12</option><option>24</option></select></label>
+  <span id="pager-top" class="pager"></span>
+  <a href="/api/plates.csv">Tải CSV</a>
+</p>
+<div id="plates" class="plates"></div>
+<p id="pager-bottom" class="pager"></p>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

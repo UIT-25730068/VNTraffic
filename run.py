@@ -58,8 +58,7 @@ def main():
     cap.release()
     cv2.destroyAllWindows()
 
-    print("
-[+] KẾT QUẢ ĐẾM XE:")
+    print("[+] KẾT QUẢ ĐẾM XE:")
     for (vclass, direction), count in analyzer.crossings.items():
         print(f" - {vclass} (Chiều {direction}): {count} lượt")
     print(f"[+] Báo cáo đã lưu tại: {csv_path}")
