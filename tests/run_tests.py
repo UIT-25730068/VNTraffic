@@ -1,6 +1,6 @@
 """Chạy toàn bộ kiểm thử: python tests/run_tests.py [-v] [mẫu_tên_file]
 
-Không cần model YOLO hay video: các test chỉ dùng thư viện chuẩn và mã nguồn trong vntraffic/.
+Không cần model YOLO hay video mẫu. Test nào thiếu thư viện trong requirements.txt (vd. OpenCV) thì được bỏ qua.
 """
 import sys
 import unittest
