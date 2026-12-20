@@ -13,13 +13,15 @@ import os
 import threading
 import time
 from collections import Counter, OrderedDict
+from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlparse
+from uuid import uuid4
 
 import cv2
 
 from .. import config
-from ..analyzer import TrafficAnalyzer
+from ..analyzer import TrafficAnalyzer, VehicleView
 from ..config import AnalyzerOptions
 from ..direction import FixedFlow, FlowRule, LearnedFlow
 from ..geometry import CountingLine
@@ -76,6 +78,10 @@ class TrafficWorker(BaseWorker):
         self.options = options
         self.analyzer = None
         self.in_frame: Counter = Counter()
+        self._wrong_way_dir = Path('wrong-way') / f'source-{sid}-{uuid4().hex}'
+        self._saved_wrong_way: set[int] = set()
+        self._latest_wrong_way_image: str | None = None
+        self._wrong_way_image_error = False
 
     def counts(self) -> Counter:
         """Số xe theo loại trong sổ theo dõi; vết thấy dưới MIN_HITS khung chưa tính."""
@@ -91,6 +97,10 @@ class TrafficWorker(BaseWorker):
                   'qua_vach': {f"{k[0]} ({k[1]})": v for k, v in (list(a.crossings.items()) if a else [])}})
         if self.options.flow != 'off':
             d['nguoc_chieu'] = len(a.wrong_way_tracks) if a is not None else 0
+            if self._latest_wrong_way_image is not None:
+                d['anh_nguoc_chieu'] = self._latest_wrong_way_image
+            if self._wrong_way_image_error:
+                d['loi_anh_nguoc_chieu'] = True
         return d
 
     def run(self):
@@ -150,6 +160,27 @@ class TrafficWorker(BaseWorker):
             cv2.rectangle(frame, (x1, y1), (x2, y2), color, 3 if v.is_crossing or v.wrong_way else 2)
             cv2.putText(frame, label, (label_x, label_y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, label_color, 1, cv2.LINE_AA)
 
+    def _save_wrong_way_images(self, views: list[VehicleView], jpeg: bytes) -> None:
+        """Lưu một khung hình đã đánh dấu cho mỗi ID vi phạm trên nguồn này."""
+        for view in views:
+            if not view.wrong_way or view.tid in self._saved_wrong_way:
+                continue
+            relative = self._wrong_way_dir / f'track-{view.tid}.jpg'
+            path = WEB_OUT / relative
+            temporary = path.with_suffix('.tmp')
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                temporary.write_bytes(jpeg)
+                temporary.replace(path)
+            except OSError:
+                with suppress(OSError):
+                    temporary.unlink(missing_ok=True)
+                self._wrong_way_image_error = True
+                return
+            self._saved_wrong_way.add(view.tid)
+            self._latest_wrong_way_image = f'/out/{relative.as_posix()}'
+            self._wrong_way_image_error = False
+
     def _process(self, reader) -> None:
         a, live = self.analyzer, self.live
         n_frames = int(reader.cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
@@ -180,7 +211,10 @@ class TrafficWorker(BaseWorker):
                 frame = cv2.resize(frame, (960, int(h * 960 / w)))
             ok, buf = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
             if ok:
-                self.jpeg = buf.tobytes()
+                jpeg = buf.tobytes()
+                self.jpeg = jpeg
+                if a.flow_rule is not None:
+                    self._save_wrong_way_images(views, jpeg)
             if self.realtime and not live:                # phát tốc độ thật mà máy không theo kịp: bỏ bớt khung để video chạy đúng tốc độ
                 lag = (time.monotonic() - t0) - t
                 for _ in range(min(int(lag * reader.fps), MAX_SKIP)):

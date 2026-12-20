@@ -1,4 +1,6 @@
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import cv2
@@ -118,6 +120,47 @@ class WebFlowTests(unittest.TestCase):
         (label_width, _), _ = cv2.getTextSize(label, font, scale, thickness)
         self.assertGreaterEqual(label_x, 0)
         self.assertLess(label_x + label_width, frame.shape[1])
+
+    def test_saves_one_image_per_track_per_source(self):
+        hub = Hub()
+        options = AnalyzerOptions(flow='down')
+        first = TrafficWorker(hub, 1, 'thứ nhất', 0, False, False, options)
+        second = TrafficWorker(hub, 1, 'thứ hai', 1, False, False, options)
+        normal = VehicleView(1, CAR.name_vn, (4, 4, 12, 12))
+        wrong_way = VehicleView(2, CAR.name_vn, (4, 4, 12, 12), wrong_way=True)
+        ok, jpeg = cv2.imencode('.jpg', np.zeros((16, 16, 3), dtype=np.uint8))
+        self.assertTrue(ok)
+        with TemporaryDirectory() as directory, patch('vntraffic.web.hub.WEB_OUT', Path(directory)):
+            first._save_wrong_way_images([normal], jpeg.tobytes())
+            self.assertNotIn('anh_nguoc_chieu', first.info())
+            first._save_wrong_way_images([normal, wrong_way], jpeg.tobytes())
+            first._save_wrong_way_images([wrong_way], b'khung sau')
+            second._save_wrong_way_images([wrong_way], jpeg.tobytes())
+
+            names = {worker.info()['anh_nguoc_chieu'] for worker in (first, second)}
+            self.assertEqual(len(names), 2)
+            images = list(Path(directory).rglob('*.jpg'))
+            self.assertEqual(len(images), 2)
+            for path in images:
+                self.assertEqual(path.name, 'track-2.jpg')
+                self.assertEqual(path.read_bytes(), jpeg.tobytes())
+                self.assertEqual(cv2.imread(str(path)).shape, (16, 16, 3))
+
+    def test_retries_after_image_write_failure(self):
+        worker = TrafficWorker(Hub(), 1, 'video', 0, False, False, AnalyzerOptions(flow='down'))
+        view = VehicleView(1, CAR.name_vn, (4, 4, 12, 12), wrong_way=True)
+        ok, jpeg = cv2.imencode('.jpg', np.zeros((16, 16, 3), dtype=np.uint8))
+        self.assertTrue(ok)
+        with TemporaryDirectory() as directory, patch('vntraffic.web.hub.WEB_OUT', Path(directory)):
+            with patch.object(Path, 'write_bytes', side_effect=OSError('không ghi được')):
+                worker._save_wrong_way_images([view], jpeg.tobytes())
+            self.assertTrue(worker.info()['loi_anh_nguoc_chieu'])
+            self.assertNotIn('anh_nguoc_chieu', worker.info())
+            self.assertFalse(list(Path(directory).rglob('*.jpg')))
+
+            worker._save_wrong_way_images([view], jpeg.tobytes())
+            self.assertIn('anh_nguoc_chieu', worker.info())
+            self.assertNotIn('loi_anh_nguoc_chieu', worker.info())
 
     def test_flow_is_validated_and_configured_per_source(self):
         hub = Hub()
