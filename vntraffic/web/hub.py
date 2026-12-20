@@ -13,14 +13,17 @@ import os
 import threading
 import time
 from collections import Counter, OrderedDict
+from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlparse
+from uuid import uuid4
 
 import cv2
 
 from .. import config
-from ..analyzer import TrafficAnalyzer
+from ..analyzer import TrafficAnalyzer, VehicleView
 from ..config import AnalyzerOptions
+from ..direction import FixedFlow, FlowRule, LearnedFlow
 from ..geometry import CountingLine
 from ..models import ModelHub
 from ..sources import open_source
@@ -30,6 +33,7 @@ from .utils import is_inside, is_live_source, is_url, mask_url, safe_err, strip_
 
 WEB_OUT = config.OUT_DIR / 'web'
 UPLOAD_DIR = config.DATA_DIR / 'uploads'
+FLOW_VECTORS = {'down': (0, 1), 'up': (0, -1), 'left': (-1, 0), 'right': (1, 0)}
 MAX_SOURCES = 16             # số nguồn chạy cùng lúc trên web
 MAX_SKIP = 4                 # tối đa ngần ấy khung bỏ qua mỗi lần khi phát tốc độ thật mà máy không theo kịp
 
@@ -74,6 +78,10 @@ class TrafficWorker(BaseWorker):
         self.options = options
         self.analyzer = None
         self.in_frame: Counter = Counter()
+        self._wrong_way_dir = Path('wrong-way') / f'source-{sid}-{uuid4().hex}'
+        self._saved_wrong_way: set[int] = set()
+        self._latest_wrong_way_image: str | None = None
+        self._wrong_way_image_error = False
 
     def counts(self) -> Counter:
         """Số xe theo loại trong sổ theo dõi; vết thấy dưới MIN_HITS khung chưa tính."""
@@ -87,6 +95,12 @@ class TrafficWorker(BaseWorker):
         d = self.base_info()
         d.update({'mode': 'traffic', 'xe_theo_loai': dict(self.counts()), 'trong_khung': dict(self.in_frame),
                   'qua_vach': {f"{k[0]} ({k[1]})": v for k, v in (list(a.crossings.items()) if a else [])}})
+        if self.options.flow != 'off':
+            d['nguoc_chieu'] = len(a.wrong_way_tracks) if a is not None else 0
+            if self._latest_wrong_way_image is not None:
+                d['anh_nguoc_chieu'] = self._latest_wrong_way_image
+            if self._wrong_way_image_error:
+                d['loi_anh_nguoc_chieu'] = True
         return d
 
     def run(self):
@@ -102,7 +116,13 @@ class TrafficWorker(BaseWorker):
             reader.cap.release()
             return
         try:
-            self.analyzer = TrafficAnalyzer(self.hub.models.detector(self.options), None)   # vạch đếm đặt theo khung đầu tiên
+            direction = self.options.flow
+            flow_rule = None
+            if direction != 'off':
+                flow = LearnedFlow() if direction == 'auto' else FixedFlow(*FLOW_VECTORS[direction])
+                flow_rule = FlowRule(flow)
+            # Vạch đếm đặt theo khung đầu tiên.
+            self.analyzer = TrafficAnalyzer(self.hub.models.detector(self.options), None, flow_rule=flow_rule)
         except BaseException as e:               # thiếu model / không tải được
             self.status, self.error = 'error', f"Lỗi khởi tạo mô hình: {safe_err(e)}"
             reader.cap.release()
@@ -126,9 +146,40 @@ class TrafficWorker(BaseWorker):
         self.analyzer.line.draw(frame)
         for v in views:
             x1, y1, x2, y2 = map(int, v.box)
-            cv2.rectangle(frame, (x1, y1), (x2, y2), v.color, 3 if v.is_crossing else 2)
-            cv2.putText(frame, f"{strip_accents(v.vclass_name)} #{v.tid}", (x1, max(y1 - 6, 12)),   # putText không vẽ được dấu
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, v.color, 1, cv2.LINE_AA)
+            label = f"{strip_accents(v.vclass_name)} #{v.tid}"  # putText không vẽ được dấu
+            label_x, label_y = x1, max(y1 - 6, 12)
+            color = label_color = v.color
+            if v.wrong_way:
+                label = f"NGUOC CHIEU - {label}"
+                (label_width, label_height), baseline = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+                label_x = max(2, min(x1 + 2, frame.shape[1] - label_width - 3))
+                label_y = max(label_y, label_height + 2)
+                color, label_color = (0, 0, 255), (255, 255, 255)
+                cv2.rectangle(frame, (label_x - 2, label_y - label_height - 2),
+                              (label_x + label_width + 2, label_y + baseline), (0, 0, 150), cv2.FILLED)
+            cv2.rectangle(frame, (x1, y1), (x2, y2), color, 3 if v.is_crossing or v.wrong_way else 2)
+            cv2.putText(frame, label, (label_x, label_y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, label_color, 1, cv2.LINE_AA)
+
+    def _save_wrong_way_images(self, views: list[VehicleView], jpeg: bytes) -> None:
+        """Lưu một khung hình đã đánh dấu cho mỗi ID vi phạm trên nguồn này."""
+        for view in views:
+            if not view.wrong_way or view.tid in self._saved_wrong_way:
+                continue
+            relative = self._wrong_way_dir / f'track-{view.tid}.jpg'
+            path = WEB_OUT / relative
+            temporary = path.with_suffix('.tmp')
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                temporary.write_bytes(jpeg)
+                temporary.replace(path)
+            except OSError:
+                with suppress(OSError):
+                    temporary.unlink(missing_ok=True)
+                self._wrong_way_image_error = True
+                return
+            self._saved_wrong_way.add(view.tid)
+            self._latest_wrong_way_image = f'/out/{relative.as_posix()}'
+            self._wrong_way_image_error = False
 
     def _process(self, reader) -> None:
         a, live = self.analyzer, self.live
@@ -160,7 +211,10 @@ class TrafficWorker(BaseWorker):
                 frame = cv2.resize(frame, (960, int(h * 960 / w)))
             ok, buf = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
             if ok:
-                self.jpeg = buf.tobytes()
+                jpeg = buf.tobytes()
+                self.jpeg = jpeg
+                if a.flow_rule is not None:
+                    self._save_wrong_way_images(views, jpeg)
             if self.realtime and not live:                # phát tốc độ thật mà máy không theo kịp: bỏ bớt khung để video chạy đúng tốc độ
                 lag = (time.monotonic() - t0) - t
                 for _ in range(min(int(lag * reader.fps), MAX_SKIP)):
@@ -192,6 +246,8 @@ class Hub:
                 setattr(o, k, v)
         if o.detector not in ('coco', 'vn'):
             raise ValueError("Detector phải là coco hoặc vn")
+        if o.flow not in ('off', 'auto', *FLOW_VECTORS):
+            raise ValueError("Chiều lưu thông không hợp lệ")
         return o
 
     def add_source(self, value: str, name: str = '', realtime: bool = False, loop: bool = False,

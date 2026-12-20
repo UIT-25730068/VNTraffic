@@ -189,31 +189,32 @@ def create_app(hub: Hub, auth: tuple[str, str] | None = None, allow_any_file: bo
         return {'device': str(hub.models.device), 'sources': hub.status(), 'stats': hub.stats(),
                 'samples': [Path(p).name for p in hub.demo_sources(99)]}
 
-    def parse_options(detector):
+    def parse_options(detector: str, flow: str):
         try:
-            return hub.options_for(detector=detector)
+            return hub.options_for(detector=detector, flow=flow)
         except ValueError as e:
             raise HTTPException(400, str(e))
 
     @app.post('/api/sources')
     def add_sources(value: str = Form(...), name: str = Form(''), realtime: bool = Form(False), loop: bool = Form(False),
-                    detector: str = Form('coco')):
+                    detector: str = Form('coco'), flow: str = Form('off')):
         """Mỗi dòng 1 nguồn: số webcam, đường dẫn file trong data/, link rtsp/http(s)/trang video."""
         lines = [v.strip() for v in value.splitlines() if v.strip()]
         if not lines:
             raise HTTPException(400, "Chưa nhập nguồn")
+        options = parse_options(detector, flow)
         added, errors = [], []
         for v in lines[:MAX_SOURCES]:
             try:
-                o = parse_options(detector)
-                added.append(hub.add_source(v, name if len(lines) == 1 else '', realtime, loop, o, allow_any_file).info())
+                added.append(hub.add_source(v, name if len(lines) == 1 else '', realtime, loop, options, allow_any_file).info())
             except ValueError as e:
                 errors.append({'nguon': mask_url(v)[:80], 'loi': safe_err(e)})
         return {'added': added, 'errors': errors}
 
     @app.post('/api/upload')
     def upload(files: list[UploadFile] = File(...), realtime: bool = Form(False), loop: bool = Form(False),
-               detector: str = Form('coco')):
+               detector: str = Form('coco'), flow: str = Form('off')):
+        options = parse_options(detector, flow)
         added, errors, too_big = [], [], False
         for f in files[:MAX_SOURCES]:
             fname = f.filename or 'video'
@@ -225,8 +226,7 @@ def create_app(hub: Hub, auth: tuple[str, str] | None = None, allow_any_file: bo
             try:
                 save_upload(f, path, max_bytes)
                 path = hub.ingest.ensure_readable(path)
-                o = parse_options(detector)
-                added.append(hub.add_source(str(path), fname, realtime, loop, o, True).info())
+                added.append(hub.add_source(str(path), fname, realtime, loop, options, True).info())
             except HTTPException as e:
                 path.unlink(missing_ok=True)
                 errors.append({'nguon': fname[:80], 'loi': str(e.detail)})
@@ -239,13 +239,13 @@ def create_app(hub: Hub, auth: tuple[str, str] | None = None, allow_any_file: bo
         return {'added': added, 'errors': errors}
 
     @app.post('/api/demo')
-    def demo(n: int = Form(4), realtime: bool = Form(True), detector: str = Form('coco')):
+    def demo(n: int = Form(4), realtime: bool = Form(True), detector: str = Form('coco'), flow: str = Form('off')):
         """Thêm video mẫu phát lặp như camera (khi chưa có RTSP)."""
+        options = parse_options(detector, flow)
         added, errors = [], []
         for p in hub.demo_sources(max(1, min(n, MAX_SOURCES))):
             try:
-                o = parse_options(detector)
-                added.append(hub.add_source(p, '', realtime, True, o, allow_any_file).info())
+                added.append(hub.add_source(p, '', realtime, True, options, allow_any_file).info())
             except ValueError as e:
                 errors.append({'nguon': Path(p).name, 'loi': str(e)})
         return {'added': added, 'errors': errors}

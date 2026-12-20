@@ -17,6 +17,7 @@ class AnalyzerOptions:
     detector: str = "vn"     # "vn" (YOLO11n VN) hoặc "coco" (YOLOv8n COCO)
     imgsz: int = 640
     conf: float = 0.25
+    flow: str = "off"
 
 def ensure_dirs():
     for d in [DATA_DIR, WEIGHTS_DIR, SAMPLES_DIR, OUT_DIR]:

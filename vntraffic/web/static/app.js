@@ -65,14 +65,20 @@ const placeTip = (e) => { const i = e.target.closest && e.target.closest('.i'); 
 document.addEventListener('mouseover', placeTip);
 document.addEventListener('focusin', placeTip);
 function kv(o) { const e = Object.entries(o || {}); return e.length ? e.map(([k, v]) => k + ' ' + v).join(', ') : 'chưa có'; }
-function setRow(t, key, label, value, tip) {
+function setRow(t, key, label, value, tip, href) {
   let r = t.rows.get(key);
   if (!r) {
     const td = el('td');
     r = { tr: el('tr', {}, [el('td', {}, tip ? [label, info(tip)] : label), td]), td };
     t.rows.set(key, r); t.rep.append(r.tr);
   }
-  if (r.td.textContent !== value) r.td.textContent = value;
+  if (href) {
+    if (r.td.firstElementChild?.getAttribute('href') !== href) {
+      r.td.replaceChildren(el('a', { href, target: '_blank', rel: 'noopener', text: value }));
+    }
+  } else if (r.td.textContent !== value) {
+    r.td.textContent = value;
+  }
   return key;
 }
 
@@ -193,9 +199,15 @@ function updateTile(t, s) {
       'Màu đèn nhận được và nguồn tín hiệu đang dùng (nhìn đèn, lịch, thủ công). Chỉ khi đèn đỏ và xe cắt vạch dừng theo chiều tiến mới tính vượt đèn đỏ.'));
     keep.push(setRow(t, 'red', 'Vượt đèn đỏ', kv(s.vuot_den_do)));
   }
-  if (s.tuy_chon && s.tuy_chon.flow !== 'off') {
-    keep.push(setRow(t, 'wrong', 'Đi ngược chiều', kv(s.nguoc_chieu) + (s.chieu_dung ? ' (chiều đúng: ' + s.chieu_dung + ')' : ''),
-      'Xe đi ngược hướng đã chọn. Chế độ tự học cần vài xe đầu tiên để xác định chiều chủ đạo; đường hai chiều thì không kết luận.'));
+  if (s.nguoc_chieu !== undefined) {
+    keep.push(setRow(t, 'wrong', 'Đi ngược chiều', s.nguoc_chieu + ' xe',
+      'Chỉ dùng trên đường một chiều hoặc khi camera nhìn một chiều xe chạy. Chế độ tự học cần ít nhất 12 xe để xác định chiều chủ đạo.'));
+  }
+  if (s.anh_nguoc_chieu) {
+    keep.push(setRow(t, 'wrong-image', 'Ảnh bằng chứng', 'Xem ảnh gần nhất', undefined, s.anh_nguoc_chieu));
+  }
+  if (s.loi_anh_nguoc_chieu) {
+    keep.push(setRow(t, 'wrong-image-error', 'Ảnh bằng chứng', 'Chưa ghi được ảnh. Kiểm tra ổ đĩa và quyền ghi.'));
   }
   if (s.bo_khung) {
     keep.push(setRow(t, 'skip', 'Đã bỏ khung', s.bo_khung + ' khung (' + Math.round(100 * s.bo_khung / Math.max(s.frames, 1)) + '%)',
