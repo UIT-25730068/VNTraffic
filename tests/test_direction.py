@@ -1,10 +1,12 @@
 import unittest
 from unittest.mock import patch
 
+import cv2
 import numpy as np
 from fastapi.testclient import TestClient
 
-from vntraffic.analyzer import TrafficAnalyzer
+from vntraffic.analyzer import TrafficAnalyzer, VehicleView
+from vntraffic.config import AnalyzerOptions
 from vntraffic.detection import Detection
 from vntraffic.direction import FixedFlow, FlowRule, LearnedFlow
 from vntraffic.geometry import CountingLine
@@ -97,6 +99,26 @@ class AnalyzerFlowTests(unittest.TestCase):
 
 
 class WebFlowTests(unittest.TestCase):
+    def test_marks_wrong_way_in_red_with_label_inside_right_edge(self):
+        worker = TrafficWorker(Hub(), 1, 'video', 0, False, False, AnalyzerOptions())
+        worker.analyzer = TrafficAnalyzer(SequenceDetector([]), CountingLine((0, 100), (320, 100)))
+        frame = np.zeros((120, 320, 3), dtype=np.uint8)
+        views = [
+            VehicleView(1, CAR.name_vn, (24, 32, 88, 64), color=CAR.color),
+            VehicleView(2, CAR.name_vn, (275, 44, 315, 78), color=CAR.color, wrong_way=True),
+        ]
+        with patch('vntraffic.web.hub.cv2.putText', wraps=cv2.putText) as put_text:
+            worker._draw(frame, views)
+
+        self.assertEqual(tuple(frame[50, 24]), CAR.color)
+        self.assertEqual(tuple(frame[60, 275]), (0, 0, 255))
+        _, label, (label_x, _), font, scale, color, thickness, _ = put_text.call_args.args
+        self.assertTrue(label.startswith('NGUOC CHIEU'))
+        self.assertEqual(color, (255, 255, 255))
+        (label_width, _), _ = cv2.getTextSize(label, font, scale, thickness)
+        self.assertGreaterEqual(label_x, 0)
+        self.assertLess(label_x + label_width, frame.shape[1])
+
     def test_flow_is_validated_and_configured_per_source(self):
         hub = Hub()
         headers = {'X-Traffic': '1'}

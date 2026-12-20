@@ -136,9 +136,19 @@ class TrafficWorker(BaseWorker):
         self.analyzer.line.draw(frame)
         for v in views:
             x1, y1, x2, y2 = map(int, v.box)
-            cv2.rectangle(frame, (x1, y1), (x2, y2), v.color, 3 if v.is_crossing else 2)
-            cv2.putText(frame, f"{strip_accents(v.vclass_name)} #{v.tid}", (x1, max(y1 - 6, 12)),   # putText không vẽ được dấu
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, v.color, 1, cv2.LINE_AA)
+            label = f"{strip_accents(v.vclass_name)} #{v.tid}"  # putText không vẽ được dấu
+            label_x, label_y = x1, max(y1 - 6, 12)
+            color = label_color = v.color
+            if v.wrong_way:
+                label = f"NGUOC CHIEU - {label}"
+                (label_width, label_height), baseline = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+                label_x = max(2, min(x1 + 2, frame.shape[1] - label_width - 3))
+                label_y = max(label_y, label_height + 2)
+                color, label_color = (0, 0, 255), (255, 255, 255)
+                cv2.rectangle(frame, (label_x - 2, label_y - label_height - 2),
+                              (label_x + label_width + 2, label_y + baseline), (0, 0, 150), cv2.FILLED)
+            cv2.rectangle(frame, (x1, y1), (x2, y2), color, 3 if v.is_crossing or v.wrong_way else 2)
+            cv2.putText(frame, label, (label_x, label_y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, label_color, 1, cv2.LINE_AA)
 
     def _process(self, reader) -> None:
         a, live = self.analyzer, self.live
