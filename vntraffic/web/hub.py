@@ -2,7 +2,7 @@
 Hub (trạng thái chung) và các luồng xử lý.
 
 BaseWorker (Thread)   - 1 nguồn = 1 luồng: trạng thái, FPS, ảnh JPEG mới nhất cho trình duyệt
-  TrafficWorker       - đọc nguồn, phân tích từng frame (TrafficAnalyzer), đếm xe qua vạch
+  TrafficWorker       - đọc nguồn, phân tích từng frame (TrafficAnalyzer), ghi CSV, đẩy thẻ biển số lên bảng
 Hub                   - các nguồn đang chạy, bảng biển số, kho model dùng chung
 """
 from __future__ import annotations
@@ -13,29 +13,25 @@ import os
 import threading
 import time
 from collections import Counter, OrderedDict
-from contextlib import suppress
 from pathlib import Path
 from urllib.parse import urlparse
-from uuid import uuid4
 
 import cv2
 
 from .. import config
-from ..analyzer import TrafficAnalyzer, VehicleView
+from ..batch import build_analyzer
 from ..config import AnalyzerOptions
-from ..direction import FixedFlow, FlowRule, LearnedFlow
+from ..direction import FlowRule
+from ..signal import parse_line, parse_point, parse_schedule
 from ..geometry import CountingLine
+from ..media import LinkResolver, VideoIngest
 from ..models import ModelHub
 from ..sources import open_source
+from ..storage import CsvSink
 from ..taxonomy import VEHICLES
-from .media import LinkResolver, VideoIngest
-from .utils import is_inside, is_live_source, is_url, mask_url, safe_err, strip_accents
+from ..utils import is_inside, is_live_source, is_url, mask_url, safe_err, slug
 
 WEB_OUT = config.OUT_DIR / 'web'
-UPLOAD_DIR = config.DATA_DIR / 'uploads'
-FLOW_VECTORS = {'down': (0, 1), 'up': (0, -1), 'left': (-1, 0), 'right': (1, 0)}
-MAX_SOURCES = 16             # số nguồn chạy cùng lúc trên web
-MAX_SKIP = 4                 # tối đa ngần ấy khung bỏ qua mỗi lần khi phát tốc độ thật mà máy không theo kịp
 
 
 def video_time(frames: int, fps: float, loop_frames: int = 0) -> float:
@@ -71,37 +67,46 @@ class BaseWorker(threading.Thread):
 
 
 class TrafficWorker(BaseWorker):
-    """1 nguồn giao thông: phát hiện, theo dõi, đếm xe qua vạch."""
+    """1 nguồn giao thông: đếm/phân loại xe, chụp và đọc biển số."""
 
     def __init__(self, hub, sid, name, source, realtime, loop, options: AnalyzerOptions, live=None, from_link=False):
         super().__init__(hub, sid, name, source, realtime, loop, live, from_link)
         self.options = options
         self.analyzer = None
+        self.totals: Counter = Counter()        # tên loại thành số xe ĐÃ rời khung
         self.in_frame: Counter = Counter()
-        self._wrong_way_dir = Path('wrong-way') / f'source-{sid}-{uuid4().hex}'
-        self._saved_wrong_way: set[int] = set()
-        self._latest_wrong_way_image: str | None = None
-        self._wrong_way_image_error = False
+        self.captured, self.read_ok = set(), set()
+        self.last_plate = ''
+        self.out_dir = WEB_OUT / f"{slug(name)}_{datetime.datetime.now():%Y%m%d_%H%M%S}_{sid}"
 
     def counts(self) -> Counter:
-        """Số xe theo loại trong sổ theo dõi; vết thấy dưới MIN_HITS khung chưa tính."""
-        a = self.analyzer
-        if a is None:
-            return Counter()
-        return Counter(tr.vclass.name_vn for tr in list(a.tracks.tracks.values()) if len(tr.conf_history) >= config.MIN_HITS)
+        """Số xe theo loại = đã rời khung + còn trong sổ theo dõi (bộ nhớ không phình khi chạy 24/7)."""
+        c = Counter(self.totals)
+        if self.analyzer:
+            c.update(tr.vclass.name for tr in list(self.analyzer.tracks.values()) if tr.confirmed)
+        return c
 
     def info(self) -> dict:
         a = self.analyzer
+        o = self.options
         d = self.base_info()
         d.update({'mode': 'traffic', 'xe_theo_loai': dict(self.counts()), 'trong_khung': dict(self.in_frame),
-                  'qua_vach': {f"{k[0]} ({k[1]})": v for k, v in (list(a.crossings.items()) if a else [])}})
-        if self.options.flow != 'off':
-            d['nguoc_chieu'] = len(a.wrong_way_tracks) if a is not None else 0
-            if self._latest_wrong_way_image is not None:
-                d['anh_nguoc_chieu'] = self._latest_wrong_way_image
-            if self._wrong_way_image_error:
-                d['loi_anh_nguoc_chieu'] = True
+                  'qua_vach': {f"{k[0]} ({k[1]})": v for k, v in (a.crossings.items() if a else [])},
+                  'nguoc_chieu': dict(a.wrong_ways) if a else {}, 'chieu_dung': a.flow.describe() if a and a.flow else '',
+                  'vuot_den_do': dict(a.red_runs) if a else {}, 'den': self._signal_text(),
+                  'den_cau_hinh': dict(a.signal_cfg) if a else {},
+                  'so_bien': len(self.read_ok), 'so_bien_chup': len(self.captured), 'bien_gan_nhat': self.last_plate,
+                  'tang_net': getattr(getattr(a, 'frame_enhancer', None), 'last_report', None) or {},
+                  'tuy_chon': {'detector': o.detector, 'imgsz': o.imgsz, 'refine': o.refine, 'plates': o.plates, 'enhance': o.enhance,
+                               'deblur': o.deblur, 'ai_sr': o.ai_sr, 'body_number': o.body_number, 'flow': o.flow, 'redlight': o.redlight}})
         return d
+
+    def _signal_text(self) -> str:
+        r = self.analyzer.rule if self.analyzer else None          # đọc 1 lần: luật có thể bị luồng khác đổi giữa hai lần đọc
+        return r.monitor.describe() if r is not None else ''
+
+    def _url(self, path, ver):
+        return f"/out/{Path(path).resolve().relative_to(WEB_OUT.resolve()).as_posix()}?v={ver}" if path else None
 
     def run(self):
         try:
@@ -116,13 +121,8 @@ class TrafficWorker(BaseWorker):
             reader.cap.release()
             return
         try:
-            direction = self.options.flow
-            flow_rule = None
-            if direction != 'off':
-                flow = LearnedFlow() if direction == 'auto' else FixedFlow(*FLOW_VECTORS[direction])
-                flow_rule = FlowRule(flow)
-            # Vạch đếm đặt theo khung đầu tiên.
-            self.analyzer = TrafficAnalyzer(self.hub.models.detector(self.options), None, flow_rule=flow_rule)
+            self.options.plate_dir = self.out_dir / 'plates'
+            self.analyzer = build_analyzer(self.hub.models, self.options)
         except BaseException as e:               # thiếu model / không tải được
             self.status, self.error = 'error', f"Lỗi khởi tạo mô hình: {safe_err(e)}"
             reader.cap.release()
@@ -139,89 +139,75 @@ class TrafficWorker(BaseWorker):
             self.status, self.error = 'error', f"Lỗi khi xử lý: {safe_err(e)}"
         finally:
             reader.stop()
-            self.in_frame = Counter()             # nguồn đã hết: không còn xe nào trong khung
-            self.analyzer.detector = None         # nhả model nặng, chỉ giữ số liệu để hiển thị
-
-    def _draw(self, frame, views) -> None:
-        self.analyzer.line.draw(frame)
-        for v in views:
-            x1, y1, x2, y2 = map(int, v.box)
-            label = f"{strip_accents(v.vclass_name)} #{v.tid}"  # putText không vẽ được dấu
-            label_x, label_y = x1, max(y1 - 6, 12)
-            color = label_color = v.color
-            if v.wrong_way:
-                label = f"NGUOC CHIEU - {label}"
-                (label_width, label_height), baseline = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
-                label_x = max(2, min(x1 + 2, frame.shape[1] - label_width - 3))
-                label_y = max(label_y, label_height + 2)
-                color, label_color = (0, 0, 255), (255, 255, 255)
-                cv2.rectangle(frame, (label_x - 2, label_y - label_height - 2),
-                              (label_x + label_width + 2, label_y + baseline), (0, 0, 150), cv2.FILLED)
-            cv2.rectangle(frame, (x1, y1), (x2, y2), color, 3 if v.is_crossing or v.wrong_way else 2)
-            cv2.putText(frame, label, (label_x, label_y), cv2.FONT_HERSHEY_SIMPLEX, 0.5, label_color, 1, cv2.LINE_AA)
-
-    def _save_wrong_way_images(self, views: list[VehicleView], jpeg: bytes) -> None:
-        """Lưu một khung hình đã đánh dấu cho mỗi ID vi phạm trên nguồn này."""
-        for view in views:
-            if not view.wrong_way or view.tid in self._saved_wrong_way:
-                continue
-            relative = self._wrong_way_dir / f'track-{view.tid}.jpg'
-            path = WEB_OUT / relative
-            temporary = path.with_suffix('.tmp')
-            try:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                temporary.write_bytes(jpeg)
-                temporary.replace(path)
-            except OSError:
-                with suppress(OSError):
-                    temporary.unlink(missing_ok=True)
-                self._wrong_way_image_error = True
-                return
-            self._saved_wrong_way.add(view.tid)
-            self._latest_wrong_way_image = f'/out/{relative.as_posix()}'
-            self._wrong_way_image_error = False
+            a = self.analyzer                    # nguồn đã dừng: nhả model nặng, chỉ giữ số liệu để hiển thị
+            a.detector = a.reader = a.refiner = None
 
     def _process(self, reader) -> None:
         a, live = self.analyzer, self.live
         n_frames = int(reader.cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
-        t0, prev = time.monotonic(), time.time()
-        while not self.stopped.is_set():
-            frame = reader.read()
-            if frame is None:
-                break
-            self.frames += 1                              # chỉ số khung NGUỒN (kể cả khung đã bỏ qua)
-            t = (time.monotonic() - t0) if live else video_time(self.frames, reader.fps, n_frames if self.loop else 0)
-            if self.realtime and not live:
-                delay = t0 + t - time.monotonic()
-                if delay > 0:
-                    time.sleep(delay)
-            if a.line is None:
+        with CsvSink(self.out_dir / 'vehicles.csv') as sink:
+            t0, prev = time.monotonic(), time.time()
+            while not self.stopped.is_set():
+                frame = reader.read()
+                if frame is None:
+                    break
+                self.frames += 1                              # chỉ số khung NGUỒN (kể cả khung đã bỏ qua)
+                t = (time.monotonic() - t0) if live else video_time(self.frames, reader.fps, n_frames if self.loop else 0)
+                if self.realtime and not live:
+                    delay = t0 + t - time.monotonic()
+                    if delay > 0:
+                        time.sleep(delay)
+                if a.line is None:
+                    h, w = frame.shape[:2]
+                    a.line = CountingLine.auto(w, h)
+                with self.hub.models.infer_lock:
+                    views = a.process(frame, t)
+                self.in_frame = Counter(v.vclass.name for v in views)
+                for v in views:
+                    ps = v.track.plate
+                    if not ps.version or not v.track.confirmed:      # xe chỉ thấy 1-2 khung chưa tính, chưa lên bảng
+                        continue
+                    self.captured.add(v.track_id)
+                    shown = v.plate or v.body_plate
+                    if shown:
+                        self.read_ok.add(v.track_id)
+                        self.last_plate = f"{shown} ({v.vclass.name})"
+                    self.hub.upsert_plate(f"{self.sid}:{v.track_id}", {
+                        'sid': self.sid, 'source': self.name, 'track_id': v.track_id, 'loai': v.vclass.name,
+                        'bien_so': v.plate or '', 'conf': round(v.plate_conf, 2), 'ocr_tho': v.plate_raw,
+                        'rong_px': v.plate_w, 'so_lan_thay': v.plate_seen, 'ver': ps.version,
+                        'time': time.strftime('%H:%M:%S'), 'video_time_s': round(t, 1), 'fused_n': v.fused_n,
+                        'image': self._url(ps.image, ps.version), 'image_raw': self._url(ps.image_raw, ps.version),
+                        'image_car': self._url(ps.vehicle_image, ps.version), 'image_ai': self._url(ps.image_ai, ps.version),
+                        'bien_thung': v.body_plate or '', 'bien_thung_conf': round(ps.body_best()[1], 2),
+                        'image_thung': self._url(ps.body_image, ps.version), 'nguoc_chieu': v.wrong_way,
+                        'vuot_den_do': v.red_light, 'thoi_diem_vuot_s': round(v.track.red_t, 1) if v.track.red_t is not None else None,
+                        'image_den_do_canh': self._url(ps.red_scene, ps.version), 'image_den_do_xe': self._url(ps.red_image, ps.version)})
+                fin = a.finished()
+                self.totals.update(tr.vclass.name for tr in fin)
+                sink.write(fin)
+                a.draw(frame, views)
+                now = time.time()
+                inst = 1.0 / max(now - prev, 1e-6)
+                self.fps = inst if self.fps == 0 else 0.9 * self.fps + 0.1 * inst
+                prev = now
                 h, w = frame.shape[:2]
-                a.line = CountingLine.auto(w, h)
-            with self.hub.models.infer_lock:
-                views = a.process(frame, t)
-            self.in_frame = Counter(v.vclass_name for v in views)
-            self._draw(frame, views)
-            now = time.time()
-            inst = 1.0 / max(now - prev, 1e-6)
-            self.fps = inst if self.fps == 0 else 0.9 * self.fps + 0.1 * inst
-            prev = now
-            h, w = frame.shape[:2]
-            if w > 960:
-                frame = cv2.resize(frame, (960, int(h * 960 / w)))
-            ok, buf = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
-            if ok:
-                jpeg = buf.tobytes()
-                self.jpeg = jpeg
-                if a.flow_rule is not None:
-                    self._save_wrong_way_images(views, jpeg)
-            if self.realtime and not live:                # phát tốc độ thật mà máy không theo kịp: bỏ bớt khung để video chạy đúng tốc độ
-                lag = (time.monotonic() - t0) - t
-                for _ in range(min(int(lag * reader.fps), MAX_SKIP)):
-                    if reader.read() is None:
-                        break
-                    self.frames += 1
-                    self.skipped += 1
+                if w > 960:
+                    frame = cv2.resize(frame, (960, int(h * 960 / w)))
+                ok, buf = cv2.imencode('.jpg', frame, [cv2.IMWRITE_JPEG_QUALITY, 75])
+                if ok:
+                    self.jpeg = buf.tobytes()
+                if self.realtime and not live:                # phát tốc độ thật mà máy không theo kịp: bỏ bớt khung để video chạy đúng tốc độ
+                    lag = (time.monotonic() - t0) - t
+                    for _ in range(min(int(lag * reader.fps), config.MAX_SKIP)):
+                        if reader.read() is None:
+                            break
+                        self.frames += 1
+                        self.skipped += 1
+            fin = a.finished(everything=True)
+            self.in_frame = Counter()                     # nguồn đã hết: không còn xe nào trong khung
+            self.totals.update(tr.vclass.name for tr in fin)
+            sink.write(fin)
 
 
 class Hub:
@@ -240,14 +226,25 @@ class Hub:
         self.stop_event = threading.Event()
 
     def options_for(self, **over) -> AnalyzerOptions:
-        o = dataclasses.replace(self.defaults)
+        o = dataclasses.replace(self.defaults, plate_dir=None, extra={})
         for k, v in over.items():
             if v is not None:
                 setattr(o, k, v)
         if o.detector not in ('coco', 'vn'):
             raise ValueError("Detector phải là coco hoặc vn")
-        if o.flow not in ('off', 'auto', *FLOW_VECTORS):
-            raise ValueError("Chiều lưu thông không hợp lệ")
+        if o.enhance not in ('off', 'auto', 'on'):
+            raise ValueError("Tăng nét phải là off, auto hoặc on")
+        o.flow = (o.flow or 'off').strip().lower()
+        FlowRule.parse(o.flow)                       # ném ValueError khi giá trị lạ
+        if o.light:
+            parse_point(o.light)
+        if o.stop_line:
+            parse_line(o.stop_line)
+        parse_schedule(o.light_schedule)
+        if o.imgsz in (0, ''):
+            o.imgsz = None
+        if o.imgsz not in (None, 640, 960, 1280):
+            raise ValueError("Cỡ ảnh suy luận phải là 640, 960 hoặc 1280")
         return o
 
     def add_source(self, value: str, name: str = '', realtime: bool = False, loop: bool = False,
@@ -273,8 +270,8 @@ class Hub:
             source = str(p)
         with self.lock:
             # Đếm theo trạng thái (không theo is_alive: luồng vừa tạo chưa start sẽ lọt khe và vượt giới hạn)
-            if sum(w.status in ('starting', 'running') for w in self.workers.values()) >= MAX_SOURCES:
-                raise ValueError(f"Tối đa {MAX_SOURCES} nguồn cùng lúc")
+            if sum(w.status in ('starting', 'running') for w in self.workers.values()) >= config.MAX_SOURCES:
+                raise ValueError(f"Tối đa {config.MAX_SOURCES} nguồn cùng lúc")
             self._prune_dead()
             sid = self.next_sid
             self.next_sid += 1
@@ -333,11 +330,13 @@ class Hub:
         return [w.info() for w in ws]
 
     def stats(self) -> dict:
-        """Tổng hợp mọi nguồn: số xe theo loại."""
-        total = Counter()
+        """Tổng hợp mọi nguồn: số xe theo loại, số biển."""
+        total, plates = Counter(), 0
         for s in self.status():
             total.update(s['xe_theo_loai'])
-        return {'xe_theo_loai': dict(total), 'tong_xe': sum(total.values()), 'nguon': len(self.workers)}
+            plates += s['so_bien']
+        return {'xe_theo_loai': dict(total), 'tong_xe': sum(total.values()), 'so_bien': plates,
+                'nguon': len(self.workers)}
 
     def demo_sources(self, n: int = 4) -> list[str]:
         return [str(p) for p in sorted(config.SAMPLES_DIR.glob('*.mp4'))][:n]
@@ -354,5 +353,5 @@ class Hub:
 
 def class_legend() -> list[dict]:
     """Bảng chú giải: tên loại và màu CSS (đổi từ BGR)."""
-    return [{'key': v.key, 'name': v.name_vn, 'color': '#%02x%02x%02x' % (v.color[2], v.color[1], v.color[0])}
-            for v in VEHICLES]
+    return [{'key': v.key, 'name': v.name, 'color': '#%02x%02x%02x' % (v.color[2], v.color[1], v.color[0])}
+            for v in VEHICLES.values()]

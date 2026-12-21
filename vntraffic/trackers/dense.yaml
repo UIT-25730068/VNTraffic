@@ -1,0 +1,9 @@
+# ByteTrack chỉnh cho cảnh xe máy đông, che khuất nhiều (đo trên 2 clip: số ID giảm 123 xuống 95 và 92 xuống 67,
+# track ngắn dưới 3 khung giảm 13% xuống 5% và 29% xuống 15%, nghĩa là ít đổi ID và ít xe bị đếm trùng hoặc bỏ sót).
+tracker_type: bytetrack
+track_high_thresh: 0.25
+track_low_thresh: 0.1
+new_track_thresh: 0.35      # chỉ lập track mới khi chắc chắn hơn: bớt track ma từ phát hiện nhấp nháy
+track_buffer: 90            # nhớ xe bị che lâu hơn (khung), mặc định 30
+match_thresh: 0.9           # cho phép ghép lỏng hơn khi xe di chuyển nhanh giữa 2 khung
+fuse_score: true

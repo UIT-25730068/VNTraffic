@@ -17,7 +17,7 @@ from abc import ABC
 
 import cv2
 
-from .web.utils import is_live_source, mask_url
+from .utils import is_live_source, mask_url
 
 os.environ.setdefault('OPENCV_FFMPEG_CAPTURE_OPTIONS', 'rtsp_transport;tcp')   # RTSP qua TCP: ít vỡ hình hơn UDP
 MAX_PIXELS = 3840 * 2160

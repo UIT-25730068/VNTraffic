@@ -27,10 +27,11 @@ from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .. import config
+from ..storage import cleanup_old
 from urllib.parse import urlsplit
 
-from .hub import MAX_SOURCES, UPLOAD_DIR, WEB_OUT, Hub, class_legend
-from .utils import VIDEO_EXTS, is_inside, mask_url, safe_err, slug
+from ..utils import VIDEO_EXTS, is_inside, mask_url, safe_err, slug
+from .hub import WEB_OUT, Hub, class_legend
 
 STATIC = Path(__file__).resolve().parent / 'static'
 CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; "
@@ -122,7 +123,6 @@ def create_app(hub: Hub, auth: tuple[str, str] | None = None, allow_any_file: bo
         who = request.client.host if request.client else '?'
         host = urlsplit('//' + request.headers.get('host', '')).hostname or ''
         origin = request.headers.get('origin')
-        clen = request.headers.get('content-length', '')
         if allowed_hosts is not None and host not in allowed_hosts:
             resp = reject(400, 'Host không hợp lệ')
         elif expected is not None and request.url.path != '/api/health' and limiter.blocked(who):
@@ -137,13 +137,12 @@ def create_app(hub: Hub, auth: tuple[str, str] | None = None, allow_any_file: bo
                 or (origin is not None and urlsplit(origin).netloc != request.headers.get('host'))
                 or request.headers.get('sec-fetch-site', 'same-origin') not in ('same-origin', 'none')):
             resp = reject(403, 'Yêu cầu ghi bị từ chối (thiếu X-Traffic hoặc khác nguồn gốc)')
-        elif request.url.path == '/api/upload' and not (clen.isascii() and clen.isdigit()):
-            resp = reject(411, 'Tải lên phải kèm Content-Length hợp lệ (không nhận kiểu chunked)')
-        elif request.url.path == '/api/upload' and int(clen) > max_bytes + (1 << 20):
+        elif request.url.path == '/api/upload' and not request.headers.get('content-length'):
+            resp = reject(411, 'Tải lên phải kèm Content-Length (không nhận kiểu chunked)')
+        elif request.url.path == '/api/upload' and int(request.headers.get('content-length') or 0) > max_bytes + (1 << 20):
             resp = reject(413, f"Tổng dung lượng mỗi lần tải lên tối đa {max_upload_mb} MB")
         else:
             resp = await call_next(request)
-        resp.headers.setdefault('Cache-Control', 'no-store')              # trạng thái, ảnh biển, khung hình: không cho proxy hay trình duyệt lưu
         resp.headers['X-Content-Type-Options'] = 'nosniff'
         resp.headers['Referrer-Policy'] = 'no-referrer'
         resp.headers['Cross-Origin-Resource-Policy'] = 'same-origin'      # trang khác không nhúng được ảnh biển
@@ -151,7 +150,7 @@ def create_app(hub: Hub, auth: tuple[str, str] | None = None, allow_any_file: bo
         return resp
 
     WEB_OUT.mkdir(parents=True, exist_ok=True)
-    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+    config.UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     app.mount('/static', StaticFiles(directory=STATIC), name='static')
 
     @app.get('/out/{path:path}')
@@ -172,7 +171,7 @@ def create_app(hub: Hub, auth: tuple[str, str] | None = None, allow_any_file: bo
     @app.get('/', response_class=HTMLResponse)
     def index():
         html = (STATIC / 'index.html').read_text(encoding='utf-8')
-        return html.replace('__DEVICE__', str(hub.models.device)).replace('__MAX__', str(MAX_SOURCES))
+        return html.replace('__DEVICE__', str(hub.models.device)).replace('__MAX__', str(config.MAX_SOURCES))
 
     @app.get('/api/health')
     def health():
@@ -189,44 +188,49 @@ def create_app(hub: Hub, auth: tuple[str, str] | None = None, allow_any_file: bo
         return {'device': str(hub.models.device), 'sources': hub.status(), 'stats': hub.stats(),
                 'samples': [Path(p).name for p in hub.demo_sources(99)]}
 
-    def parse_options(detector: str, flow: str):
+    def parse_options(detector, enhance, plates, refine, deblur, ai_sr, imgsz=0, flow='off', body_number=True, redlight=False):
         try:
-            return hub.options_for(detector=detector, flow=flow)
+            return hub.options_for(detector=detector, enhance=enhance, plates=plates, refine=refine,
+                                   deblur=deblur, ai_sr=ai_sr, imgsz=imgsz, flow=flow, body_number=body_number, redlight=redlight)
         except ValueError as e:
             raise HTTPException(400, str(e))
 
     @app.post('/api/sources')
     def add_sources(value: str = Form(...), name: str = Form(''), realtime: bool = Form(False), loop: bool = Form(False),
-                    detector: str = Form('coco'), flow: str = Form('off')):
+                    detector: str = Form('vn'), enhance: str = Form('auto'), plates: bool = Form(True),
+                    refine: bool = Form(False), deblur: bool = Form(False), ai_sr: bool = Form(False), imgsz: int = Form(0),
+                    flow: str = Form('off'), body_number: bool = Form(True), redlight: bool = Form(False)):
         """Mỗi dòng 1 nguồn: số webcam, đường dẫn file trong data/, link rtsp/http(s)/trang video."""
         lines = [v.strip() for v in value.splitlines() if v.strip()]
         if not lines:
             raise HTTPException(400, "Chưa nhập nguồn")
-        options = parse_options(detector, flow)
         added, errors = [], []
-        for v in lines[:MAX_SOURCES]:
+        for v in lines[:config.MAX_SOURCES]:
             try:
-                added.append(hub.add_source(v, name if len(lines) == 1 else '', realtime, loop, options, allow_any_file).info())
+                o = parse_options(detector, enhance, plates, refine, deblur, ai_sr, imgsz, flow, body_number, redlight)
+                added.append(hub.add_source(v, name if len(lines) == 1 else '', realtime, loop, o, allow_any_file).info())
             except ValueError as e:
                 errors.append({'nguon': mask_url(v)[:80], 'loi': safe_err(e)})
         return {'added': added, 'errors': errors}
 
     @app.post('/api/upload')
     def upload(files: list[UploadFile] = File(...), realtime: bool = Form(False), loop: bool = Form(False),
-               detector: str = Form('coco'), flow: str = Form('off')):
-        options = parse_options(detector, flow)
+               detector: str = Form('vn'), enhance: str = Form('auto'), plates: bool = Form(True),
+               refine: bool = Form(False), deblur: bool = Form(False), ai_sr: bool = Form(False), imgsz: int = Form(0),
+                    flow: str = Form('off'), body_number: bool = Form(True), redlight: bool = Form(False)):
         added, errors, too_big = [], [], False
-        for f in files[:MAX_SOURCES]:
+        for f in files[:config.MAX_SOURCES]:
             fname = f.filename or 'video'
             ext = os.path.splitext(fname)[1].lower()
             if ext not in VIDEO_EXTS:
                 errors.append({'nguon': fname[:80], 'loi': f"Định dạng không hỗ trợ. Nhận: {' '.join(VIDEO_EXTS)}"})
                 continue
-            path = UPLOAD_DIR / f"{int(time.time() * 1000)}_{slug(os.path.splitext(fname)[0])}{ext}"
+            path = config.UPLOAD_DIR / f"{int(time.time() * 1000)}_{slug(os.path.splitext(fname)[0])}{ext}"
             try:
                 save_upload(f, path, max_bytes)
                 path = hub.ingest.ensure_readable(path)
-                added.append(hub.add_source(str(path), fname, realtime, loop, options, True).info())
+                o = parse_options(detector, enhance, plates, refine, deblur, ai_sr, imgsz, flow, body_number, redlight)
+                added.append(hub.add_source(str(path), fname, realtime, loop, o, True).info())
             except HTTPException as e:
                 path.unlink(missing_ok=True)
                 errors.append({'nguon': fname[:80], 'loi': str(e.detail)})
@@ -239,16 +243,39 @@ def create_app(hub: Hub, auth: tuple[str, str] | None = None, allow_any_file: bo
         return {'added': added, 'errors': errors}
 
     @app.post('/api/demo')
-    def demo(n: int = Form(4), realtime: bool = Form(True), detector: str = Form('coco'), flow: str = Form('off')):
+    def demo(n: int = Form(4), realtime: bool = Form(True), detector: str = Form('vn'), enhance: str = Form('auto'), plates: bool = Form(True),
+             refine: bool = Form(False), deblur: bool = Form(False), ai_sr: bool = Form(False), imgsz: int = Form(0),
+                    flow: str = Form('off'), body_number: bool = Form(True), redlight: bool = Form(False)):
         """Thêm video mẫu phát lặp như camera (khi chưa có RTSP)."""
-        options = parse_options(detector, flow)
         added, errors = [], []
-        for p in hub.demo_sources(max(1, min(n, MAX_SOURCES))):
+        for p in hub.demo_sources(max(1, min(n, config.MAX_SOURCES))):
             try:
-                added.append(hub.add_source(p, '', realtime, True, options, allow_any_file).info())
+                o = parse_options(detector, enhance, plates, refine, deblur, ai_sr, imgsz, flow, body_number, redlight)
+                added.append(hub.add_source(p, '', realtime, True, o, allow_any_file).info())
             except ValueError as e:
                 errors.append({'nguon': Path(p).name, 'loi': str(e)})
         return {'added': added, 'errors': errors}
+
+    @app.post('/api/sources/{sid}/signal')
+    def set_signal(sid: int, light: str | None = Form(None, max_length=60), line: str | None = Form(None, max_length=120),
+                   schedule: str | None = Form(None, max_length=4000), manual: str | None = Form(None, max_length=10)):
+        """Đặt đèn tín hiệu và vạch dừng cho 1 nguồn đang chạy: vị trí đèn x,y và vạch x1,y1,x2,y2 (tỉ lệ 0..1), lịch đỏ '0-35,60-95'
+        (giây), hoặc manual = do | xanh. Gửi "-" để XOÁ cấu hình đó; không gửi trường thì giữ nguyên (FastAPI đổi chuỗi rỗng thành "không gửi")."""
+        light, line, schedule, manual = ('' if v == '-' else v for v in (light, line, schedule, manual))
+        with hub.lock:
+            w = hub.workers.get(sid)
+        if w is None:
+            raise HTTPException(404, "Không có nguồn này")
+        a = getattr(w, 'analyzer', None)
+        if a is None:
+            raise HTTPException(409, "Nguồn chưa sẵn sàng, thử lại sau vài giây")
+        if not w.options.redlight:
+            raise HTTPException(400, "Nguồn này chưa bật bắt xe vượt đèn đỏ")
+        try:
+            a.configure_signal(light, line, schedule, manual)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        return {'ok': True, 'cau_hinh': dict(a.signal_cfg)}
 
     @app.delete('/api/sources/{sid}')
     def remove(sid: int):
@@ -289,15 +316,12 @@ def create_app(hub: Hub, auth: tuple[str, str] | None = None, allow_any_file: bo
 
 def retention_loop(hub: Hub, days: float) -> None:
     """Chạy nền: xoá ảnh biển số và video tải lên cũ hơn `days` ngày, lúc khởi động và mỗi giờ."""
-    while days > 0:
+    while True:
         try:
-            keep = {w.source for w in list(hub.workers.values()) if isinstance(w.source, str)}
-            old = time.time() - days * 86400
-            n = 0
-            for p in [p for base in (WEB_OUT, UPLOAD_DIR) for p in base.rglob('*')]:
-                if p.is_file() and str(p) not in keep and p.stat().st_mtime < old:
-                    p.unlink(missing_ok=True)
-                    n += 1
+            keep = [w.source for w in list(hub.workers.values()) if isinstance(w.source, str)]
+            keep += [str(p) for w in list(hub.workers.values()) if w.is_alive() and getattr(w, 'out_dir', None)
+                     for p in Path(w.out_dir).rglob('*') if p.is_file()]          # ảnh biển của luồng đang chạy
+            n = cleanup_old([WEB_OUT, config.UPLOAD_DIR], days, keep)
             if n:
                 print(f"[INFO] Đã xoá {n} file cũ hơn {days:g} ngày", flush=True)
         except Exception as e:                                                      # luồng dọn dữ liệu không được phép chết

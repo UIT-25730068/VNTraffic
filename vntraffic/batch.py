@@ -1,183 +1,87 @@
-"""Phân tích hàng loạt file video từ dòng lệnh, không mở cửa sổ hiển thị.
-
-    python -m vntraffic.batch data/samples                  # mọi video trong thư mục
-    python -m vntraffic.batch "clips/*.mp4" a.mov --save-video
-
-Kết quả trong data/out/: mỗi video một thư mục <tên>/{vehicles.csv, summary.json[, annotated.mp4]}
-và một file batch_summary.csv cho cả đợt. Không ghi đè kết quả cũ: trùng tên thì thêm _2, _3...
-"""
+"""Chạy phân tích 1 video/nguồn từ dòng lệnh (không cần web). Kết quả: data/out/<tên>/{vehicles.csv, summary.json, plates/, annotated.mp4}."""
 from __future__ import annotations
 
-import argparse
-import glob
-import sys
+import json
 import time
+from collections import Counter
 from pathlib import Path
-from typing import Callable, Iterable
 
 import cv2
 
 from . import config
 from .analyzer import TrafficAnalyzer
+from .config import AnalyzerOptions
 from .geometry import CountingLine
+from .models import ModelHub
 from .sources import open_source
-from .storage import CsvSink, build_summary, track_record, write_summary
-from .web.utils import VIDEO_EXTS, slug, strip_accents
-
-BATCH_FIELDS = ['video', 'trang_thai', 'so_frame', 'thoi_luong_s', 'fps_xu_ly', 'so_xe_da_thay', 'so_xe_qua_vach',
-                'thu_muc', 'loi']
+from .storage import CsvSink
+from .utils import is_live_source, mask_url, slug
 
 
-def find_videos(inputs: Iterable[str]) -> list[Path]:
-    """File, thư mục (không đệ quy) hoặc mẫu glob thành danh sách file, bỏ trùng. Đường dẫn sai vẫn giữ để báo lỗi."""
-    found: dict[Path, Path] = {}
-    for item in inputs:
-        p = Path(item)
-        if p.is_dir():
-            paths = sorted(f for f in p.iterdir() if f.is_file() and f.suffix.lower() in VIDEO_EXTS)
-        elif p.exists():                                  # kiểm tra trước glob: tên file thật có thể chứa [ ]
-            paths = [p]
-        else:
-            paths = [Path(m) for m in sorted(glob.glob(item)) if Path(m).is_file()] or [p]
-        for f in paths:
-            found.setdefault(f.resolve(), f)
-    return list(found.values())
+def build_analyzer(models: ModelHub, options: AnalyzerOptions, line: CountingLine | None = None) -> TrafficAnalyzer:
+    """Lắp 1 bộ phân tích từ kho model (chỉ nạp model mà tuỳ chọn cần)."""
+    return TrafficAnalyzer(options, models.detector(options),
+                           reader=models.reader() if options.plates else None,
+                           body_reader=models.body_reader() if options.plates and options.body_number else None,
+                           refiner=models.refiner() if options.refine else None,
+                           restorer=models.restorer(options), line=line)
 
 
-def unique_path(path: Path) -> Path:
-    """path nếu chưa tồn tại, không thì thêm _2, _3... trước đuôi file."""
-    candidate, n = path, 1
-    while candidate.exists():
+def run_one(source, options: AnalyzerOptions, models: ModelHub, out_root: Path = config.OUT_DIR, line_text: str = 'auto',
+            max_frames: int = 0, save_video: bool = False, loop: bool = False) -> dict | None:
+    reader = open_source(source, loop)
+    if not reader.is_opened():
+        print(f"[ERROR] Không mở được {mask_url(source)}")
+        return None
+    live = is_live_source(source)
+    name = 'webcam' if isinstance(source, int) else slug(Path(str(source)).stem)
+    out_dir = Path(out_root) / name
+    n = 1
+    while out_dir.exists():                               # trùng tên: không ghi đè kết quả cũ
         n += 1
-        candidate = path.with_name(f"{path.stem}_{n}{path.suffix}")
-    return candidate
-
-
-def draw(frame, analyzer: TrafficAnalyzer, views) -> None:
-    analyzer.line.draw(frame)
-    for v in views:
-        x1, y1, x2, y2 = map(int, v.box)
-        cv2.rectangle(frame, (x1, y1), (x2, y2), v.color, 3 if v.is_crossing else 2)
-        cv2.putText(frame, f"{strip_accents(v.vclass_name)} #{v.tid}", (x1, max(y1 - 6, 12)),
-                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, v.color, 1, cv2.LINE_AA)
-
-
-def open_writer(path: Path, fps: float, frame):
-    h, w = frame.shape[:2]
-    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*'mp4v'), fps, (w, h))
-    if not writer.isOpened():
-        raise RuntimeError("Không tạo được annotated.mp4")
-    return writer
-
-
-def run_one(video: Path, detector, out_root: Path, line_frac: float = 0.6, max_frames: int = 0,
-            save_video: bool = False) -> tuple[dict, Path]:
-    """Phân tích 1 video, trả về (summary, thư mục kết quả). detector phải mới cho mỗi video vì nó giữ trạng thái theo dõi."""
-    reader = open_source(str(video))
-    writer = None
-    try:
-        if not reader.is_opened():
-            raise ValueError("Độ phân giải lớn hơn 3840x2160" if reader.too_big else "Không mở được video")
-        reader.start()
-        frame = reader.read()
-        if frame is None:
-            raise ValueError("Video không có khung hình nào đọc được")
-
-        out_dir = unique_path(Path(out_root) / slug(video.stem))
-        out_dir.mkdir(parents=True)
-        h, w = frame.shape[:2]
-        analyzer = TrafficAnalyzer(detector, CountingLine.auto(w, h, line_frac))
-        crossed: set[int] = set()
-        frames, started = 0, time.perf_counter()
-        while frame is not None:
-            frames += 1
-            views = analyzer.process(frame, frames / reader.fps)
-            crossed.update(v.tid for v in views if v.is_crossing)
-            if save_video:
-                writer = writer or open_writer(out_dir / 'annotated.mp4', reader.fps, frame)
-                draw(frame, analyzer, views)
-                writer.write(frame)
-            if max_frames and frames >= max_frames:
-                break
+        out_dir = Path(out_root) / f"{name}_{n}"
+    options.plate_dir = out_dir / 'plates'
+    reader.start()
+    analyzer, writer, n, proc = None, None, 0, 0.0
+    t0 = time.monotonic()
+    recs = []
+    with CsvSink(out_dir / 'vehicles.csv') as sink:
+        while True:
             frame = reader.read()
-        elapsed = time.perf_counter() - started
-        if reader.too_big:
-            raise ValueError("Video đổi sang độ phân giải lớn hơn 3840x2160 giữa chừng")
-
-        records = []
-        for tr in analyzer.tracks.tracks.values():
-            tr.crossed = tr.tid in crossed
-            if tr.crossed or len(tr.boxes) >= config.MIN_HITS:      # bỏ vết thoáng qua, trừ khi đã tính vào lượt qua vạch
-                records.append(track_record(tr))
-        with CsvSink(out_dir / 'vehicles.csv') as sink:
-            sink.write(records)
-        summary = build_summary(records, analyzer.crossings, nguon=video.name, so_frame=frames,
-                                fps_video=round(reader.fps, 2), thoi_luong_s=round(frames / reader.fps, 2),
-                                fps_xu_ly=round(frames / max(elapsed, 1e-9), 2))
-        write_summary(out_dir / 'summary.json', summary)
-        return summary, out_dir
-    finally:
+            if frame is None or (max_frames and n >= max_frames):
+                break
+            n += 1
+            t = (time.monotonic() - t0) if live else n / reader.fps
+            if analyzer is None:
+                h, w = frame.shape[:2]
+                analyzer = build_analyzer(models, options, CountingLine.parse(line_text, w, h))
+            s = time.perf_counter()
+            with models.infer_lock:
+                views = analyzer.process(frame, t)
+            proc += time.perf_counter() - s
+            fin = analyzer.finished()
+            recs += [x.record() for x in fin]
+            sink.write(fin)
+            if save_video:
+                analyzer.draw(frame, views)
+                if writer is None:
+                    writer = cv2.VideoWriter(str(out_dir / 'annotated.mp4'), cv2.VideoWriter_fourcc(*'mp4v'), reader.fps,
+                                             (frame.shape[1], frame.shape[0]))
+                writer.write(frame)
         reader.stop()
-        if writer is not None:
-            writer.release()
-
-
-def run_batch(videos: list[Path], make_detector: Callable[[], object], out_root: Path, **options) -> list[dict]:
-    """Chạy lần lượt từng video. Một video lỗi không dừng cả đợt. Bảng tổng hợp được ghi ngay sau mỗi video."""
-    out_root = Path(out_root)
-    rows = []
-    with CsvSink(unique_path(out_root / 'batch_summary.csv'), BATCH_FIELDS) as sink:
-        for i, video in enumerate(videos, 1):
-            print(f"[{i}/{len(videos)}] {video}", flush=True)
-            try:
-                summary, out_dir = run_one(video, make_detector(), out_root, **options)
-                row = {**summary, 'video': str(video), 'trang_thai': 'ok', 'thu_muc': out_dir.name}
-                print(f"    {row['so_frame']} khung, {row['so_xe_da_thay']} xe, {row['so_xe_qua_vach']} xe qua vạch"
-                      f" -> {out_dir}", flush=True)
-            except Exception as e:
-                row = {'video': str(video), 'trang_thai': 'loi', 'loi': str(e) or type(e).__name__}
-                print(f"    [LỖI] {row['loi']}", flush=True)
-            sink.write([row])
-            rows.append(row)
-    print(f"Xong {sum(r['trang_thai'] == 'ok' for r in rows)}/{len(rows)} video. Tổng hợp: {sink.path}", flush=True)
-    return rows
-
-
-def _fraction(text: str) -> float:
-    value = float(text)
-    if not 0 < value < 1:
-        raise argparse.ArgumentTypeError("phải lớn hơn 0 và nhỏ hơn 1")
-    return value
-
-
-def _non_negative(text: str) -> int:
-    value = int(text)
-    if value < 0:
-        raise argparse.ArgumentTypeError("không được âm")
-    return value
-
-
-def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog='python -m vntraffic.batch', description="VNTraffic - đếm xe hàng loạt video")
-    p.add_argument('inputs', nargs='+', help="file video, thư mục hoặc mẫu glob")
-    p.add_argument('--model', choices=['coco', 'vn'], default='coco')
-    p.add_argument('--conf', type=_fraction, default=0.25, help="ngưỡng tin cậy")
-    p.add_argument('--out', type=Path, default=config.OUT_DIR, help="thư mục kết quả")
-    p.add_argument('--line-frac', type=_fraction, default=0.6, help="vị trí vạch đếm theo chiều cao khung hình")
-    p.add_argument('--max-frames', type=_non_negative, default=0, help="chỉ xử lý N khung đầu (0: cả video)")
-    p.add_argument('--save-video', action='store_true', help="lưu thêm annotated.mp4")
-    args = p.parse_args(argv)
-
-    videos = find_videos(args.inputs)
-    if not videos:
-        print("[LỖI] Không tìm thấy video nào", file=sys.stderr)
-        return 2
-    from .models import ModelHub                          # nạp torch sau khi tham số đã hợp lệ
-    hub, options = ModelHub(), config.AnalyzerOptions(detector=args.model, conf=args.conf)
-    rows = run_batch(videos, lambda: hub.detector(options), args.out, line_frac=args.line_frac,
-                     max_frames=args.max_frames, save_video=args.save_video)
-    return 0 if all(r['trang_thai'] == 'ok' for r in rows) else 1
-
-
-if __name__ == '__main__':
-    raise SystemExit(main())
+        done = analyzer.finished(everything=True) if analyzer else []
+        sink.write(done)
+        recs += [x.record() for x in done]
+    if writer:
+        writer.release()
+    summary = {'nguon': mask_url(source), 'so_frame': n, 'fps_xu_ly': round(n / proc, 2) if proc else 0,
+               'so_xe_da_thay': len(recs), 'thong_ke': dict(analyzer.stats) if analyzer else {},
+               'qua_vach': {f"{k[0]} ({k[1]})": v for k, v in (analyzer.crossings.items() if analyzer else [])},
+               'xe_theo_loai': dict(Counter(r['loai_xe'] for r in recs)),
+               'so_bien_doc_duoc': sum(1 for r in recs if r['bien_so']),
+               'so_bien_thung_doc_duoc': sum(1 for r in recs if r['bien_thung']),
+               'nguoc_chieu': dict(analyzer.wrong_ways) if analyzer else {},
+               'vuot_den_do': dict(analyzer.red_runs) if analyzer else {}}
+    (out_dir).mkdir(parents=True, exist_ok=True)
+    (out_dir / 'summary.json').write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
+    return summary
