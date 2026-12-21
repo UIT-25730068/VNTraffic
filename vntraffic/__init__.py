@@ -1,2 +1,2 @@
-"""VNTraffic Base - Minimal Vehicle Classification & Counting Package."""
-__version__ = "0.1.0"
+"""vntraffic: phân loại xe, đếm xe và đọc biển số cho giao thông Việt Nam (lập trình hướng đối tượng)."""
+__version__ = '1.0.0'

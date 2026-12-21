@@ -1,6 +1,7 @@
-"""Hàm tiện ích của lớp web: chữ không dấu, tên file an toàn, che mật khẩu URL, chặn SSRF, kiểm tra đường dẫn."""
+"""Hàm tiện ích dùng chung: chữ không dấu, tên file an toàn, che mật khẩu URL, tải model, kiểm tra đường dẫn."""
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import re
 import socket
@@ -40,7 +41,7 @@ def mask_url(source) -> str:
 
 def safe_err(e: BaseException, limit: int = 160) -> str:
     """Thông báo lỗi đưa ra web: bỏ đường dẫn tuyệt đối của máy chủ."""
-    from .. import config
+    from . import config
     if isinstance(e, OSError):                      # thông báo của hệ điều hành chứa tên file và mã lỗi: không đưa ra web
         return "Lỗi đọc hoặc ghi file trên máy chủ"
     text = str(e).replace(str(config.BASE_DIR), '.').replace(str(Path.home()), '~')
@@ -148,3 +149,59 @@ def is_inside(base: Path, target: Path) -> bool:
         return Path(target).resolve().is_relative_to(Path(base).resolve())
     except (OSError, ValueError):
         return False
+
+
+def sha256_of(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def download(url: str, path: Path, tries: int = 3, sha256: str | None = None) -> Path:
+    """
+    Tải file về path nếu chưa có hoặc tải dở (so với Content-Length). Chỉ nhận https.
+    Có sha256 thì kiểm tra băm; sai băm thì xoá file và báo lỗi (chống file bị thay/hỏng).
+    """
+    if not url.startswith('https://'):
+        raise ValueError(f"Chỉ tải qua https: {url}")
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    last = None
+    for _ in range(tries):
+        try:
+            head = urllib.request.Request(url, method='HEAD')
+            size = int(urllib.request.urlopen(head, timeout=30).headers.get('Content-Length', 0))
+            if not (path.is_file() and size and path.stat().st_size == size):
+                tmp = path.with_suffix(path.suffix + '.part')
+                with urllib.request.urlopen(url, timeout=120) as r, open(tmp, 'wb') as f:
+                    while chunk := r.read(1 << 16):
+                        f.write(chunk)
+                if size and tmp.stat().st_size != size:
+                    raise OSError('tải thiếu dung lượng')
+                tmp.replace(path)
+            if sha256 and sha256_of(path) != sha256:
+                path.unlink(missing_ok=True)
+                raise OSError('sai mã băm SHA-256')
+            return path
+        except OSError as e:
+            last = e
+    raise RuntimeError(f"Không tải được {path.name}: {last}. Tải thủ công: curl -L -o '{path}' '{url}'")
+
+
+def ensure_file(path: Path, url: str, sha256: str | None = None) -> Path:
+    """
+    Trả về path nếu file đã có và đúng băm; chưa có hoặc sai băm thì tải lại. Kết quả kiểm băm được nhớ trong file '.<tên>.ok'
+    theo (băm, kích thước, mtime) nên chỉ băm 1 lần, lần chạy sau chỉ so 3 số.
+    """
+    path = Path(path)
+    if path.is_file() and sha256:
+        st, mark = path.stat(), path.with_name('.' + path.name + '.ok')
+        want = f"{sha256} {st.st_size} {st.st_mtime_ns}"
+        if not (mark.is_file() and mark.read_text() == want):
+            if sha256_of(path) != sha256:
+                path.unlink()                                   # file hỏng hoặc bị thay: bỏ và tải lại
+            else:
+                mark.write_text(want)
+    return path if path.is_file() else download(url, path, sha256=sha256)
