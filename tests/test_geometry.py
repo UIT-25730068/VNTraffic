@@ -1,64 +1,58 @@
 """Kiểm thử vntraffic/geometry.py: vạch đếm ảo."""
 import unittest
 
-import numpy as np
-
 from vntraffic.geometry import CountingLine
 
 
-class AutoLineTest(unittest.TestCase):
+class CreateLineTest(unittest.TestCase):
     def test_vach_ngang_het_chieu_rong(self):
-        line = CountingLine.auto(200, 100)
-        self.assertEqual((line.pt1.tolist(), line.pt2.tolist()), ([0, 60], [200, 60]))
+        self.assertEqual(CountingLine.auto(200, 100).points(), ((0, 60), (200, 60)))
 
     def test_vi_tri_tuy_chon(self):
-        self.assertEqual(CountingLine.auto(200, 100, 0.25).pt1.tolist(), [0, 25])
+        self.assertEqual(CountingLine.auto(200, 100, 0.25).points(), ((0, 25), (200, 25)))
+
+    def test_doc_tu_chuoi(self):
+        self.assertIsNone(CountingLine.parse('none', 200, 100))
+        self.assertEqual(CountingLine.parse('auto', 200, 100).points(), ((0, 60), (200, 60)))
+        self.assertEqual(CountingLine.parse('1,2.5,30,40', 200, 100).points(), ((1, 2), (30, 40)))
+
+    def test_chuoi_sai(self):
+        for text in ('1,2,3', 'a,b,c,d', ''):
+            with self.subTest(text), self.assertRaises(ValueError):
+                CountingLine.parse(text, 200, 100)
 
 
-class CheckCrossTest(unittest.TestCase):
+class CrossedTest(unittest.TestCase):
     def setUp(self):
         self.line = CountingLine((0, 50), (100, 50))
 
-    def test_di_xuong_la_xuoi(self):
-        self.assertEqual(self.line.check_cross((10, 40), (10, 60)), (True, 'xuôi'))
+    def test_hai_phia_va_dung_tren_vach(self):
+        self.assertEqual([self.line.side((10, y)) for y in (60, 40, 50)], [1, -1, 0])
 
-    def test_di_len_la_nguoc(self):
-        self.assertEqual(self.line.check_cross((10, 60), (10, 40)), (True, 'ngược'))
+    def test_cat_vach_ca_hai_chieu(self):
+        self.assertTrue(self.line.crossed((10, 40), (10, 60)))
+        self.assertTrue(self.line.crossed((10, 60), (10, 40)))
 
     def test_cung_phia_thi_khong_cat(self):
         for a, b in (((10, 10), (90, 49)), ((10, 51), (90, 90))):
             with self.subTest(a=a, b=b):
-                self.assertEqual(self.line.check_cross(a, b), (False, ''))
+                self.assertFalse(self.line.crossed(a, b))
 
     def test_di_song_song_hoac_dung_yen(self):
-        self.assertEqual(self.line.check_cross((10, 40), (90, 40)), (False, ''))
-        self.assertEqual(self.line.check_cross((10, 50), (10, 50)), (False, ''))
+        self.assertFalse(self.line.crossed((10, 40), (90, 40)))
+        self.assertFalse(self.line.crossed((10, 50), (10, 50)))
 
-    def test_nhay_xa_qua_vach_van_dem(self):
-        self.assertTrue(self.line.check_cross((0, 0), (100, 1000))[0])
+    def test_nhay_xa_qua_vach_van_cat(self):
+        self.assertTrue(self.line.crossed((50, 0), (60, 1000)))
+
+    def test_di_ngoai_hai_dau_vach_thi_khong_cat(self):
+        self.assertFalse(self.line.crossed((150, 40), (150, 60)))
 
     def test_vach_doc_va_vach_cheo(self):
-        self.assertTrue(CountingLine((50, 0), (50, 100)).check_cross((40, 50), (60, 50))[0])
+        self.assertTrue(CountingLine((50, 0), (50, 100)).crossed((40, 50), (60, 50)))
         diagonal = CountingLine((0, 0), (100, 100))
-        self.assertTrue(diagonal.check_cross((60, 40), (40, 60))[0])
-        self.assertFalse(diagonal.check_cross((60, 40), (90, 80))[0])
-
-    def test_dao_hai_dau_vach_thi_dao_huong(self):
-        self.assertEqual(CountingLine((100, 50), (0, 50)).check_cross((10, 40), (10, 60)), (True, 'ngược'))
-
-    @unittest.expectedFailure
-    def test_dung_dung_tren_vach_roi_di_tiep(self):
-        """LỖI ĐÃ BIẾT: điểm rơi đúng lên vạch ở một khung thì cả hai bước đều có tích bằng 0, lượt qua vạch bị mất."""
-        steps = [self.line.check_cross((10, 40), (10, 50))[0], self.line.check_cross((10, 50), (10, 60))[0]]
-        self.assertEqual(sum(steps), 1)
-
-
-class DrawTest(unittest.TestCase):
-    def test_ve_dung_vi_tri(self):
-        frame = np.zeros((100, 300, 3), np.uint8)
-        CountingLine.auto(300, 100).draw(frame)
-        self.assertEqual(frame[60, 290].tolist(), [0, 255, 255])
-        self.assertEqual(int(frame[80:].max()), 0)
+        self.assertTrue(diagonal.crossed((60, 40), (40, 60)))
+        self.assertFalse(diagonal.crossed((60, 40), (90, 80)))
 
 
 if __name__ == '__main__':

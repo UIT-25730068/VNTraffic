@@ -102,10 +102,10 @@ class TestPlateReadersImport(unittest.TestCase):
     def test_reader_classes_availability(self):
         """Kiểm tra import thành công FastAlprReader và RapidTextReader."""
         try:
-            from vntraffic.plates import FastAlprReader, RapidTextReader
+            from vntraffic.plates.reader import FastAlprReader, RapidTextReader
             self.assertTrue(True)
         except ImportError as e:
-            self.fail(f"Không thể import các lớp PlateReader từ vntraffic.plates: {e}")
+            self.fail(f"Không thể import các lớp PlateReader từ vntraffic.plates.reader: {e}")
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-"""Kiểm thử vntraffic/web/media.py: giải link và chuyển mã video. Không gọi mạng, yt-dlp hay ffmpeg thật."""
+"""Kiểm thử vntraffic/media.py: giải link và chuyển mã video. Không gọi mạng, yt-dlp hay ffmpeg thật."""
 import json
 import subprocess
 import tempfile
@@ -7,9 +7,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from vntraffic.web.media import DirectResolver, LinkResolver, ResolvedSource, VideoIngest, YtDlpResolver
+from vntraffic.media import DirectResolver, LinkResolver, ResolvedSource, VideoIngest, YtDlpResolver
 
-RUN = 'vntraffic.web.media.subprocess.run'
+RUN = 'vntraffic.media.subprocess.run'
 
 
 class ResolverTest(unittest.TestCase):
@@ -86,7 +86,7 @@ class IngestTest(unittest.TestCase):
         self.assertEqual(list(self.path.parent.iterdir()), [])
 
     def test_khong_co_ffmpeg(self):
-        with patch('vntraffic.web.media.shutil.which', return_value=None), self.assertRaisesRegex(ValueError, 'chưa có ffmpeg'):
+        with patch('vntraffic.media.shutil.which', return_value=None), self.assertRaisesRegex(ValueError, 'chưa có ffmpeg'):
             VideoIngest().ensure_readable(self.path)
 
 
