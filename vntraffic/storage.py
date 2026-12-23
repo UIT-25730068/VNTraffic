@@ -4,9 +4,11 @@ from __future__ import annotations
 import csv
 import json
 import os
+import secrets
 import time
 from pathlib import Path
 
+from . import db
 from .tracks import CSV_FIELDS, VehicleTrack
 
 
@@ -17,6 +19,7 @@ class CsvSink:
     def __init__(self, path, fields: list[str] | None = None):
         self.path = Path(path)
         self.fields = fields or CSV_FIELDS
+        self.session = f'{self.path.parent.name}-{secrets.token_hex(4)}'[-190:]     # khoá của lượt chạy trong database
 
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -26,7 +29,10 @@ class CsvSink:
         return self
 
     def write(self, tracks: list[VehicleTrack]) -> None:
-        self.write_rows(t.record() for t in tracks)
+        records = [t.record() for t in tracks]
+        self.write_rows(records)
+        if db.WRITER:
+            db.WRITER.add(self.session, records)
 
     def write_rows(self, rows) -> None:
         self._w.writerows(rows)
