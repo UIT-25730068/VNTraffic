@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Đăng nhập - Giao thông Việt Nam</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<h1>Giao thông Việt Nam</h1>
+<form id="login" method="post" action="/api/login">
+  <p><label>Tài khoản <input name="username" autocomplete="username" required autofocus></label></p>
+  <p><label>Mật khẩu <input name="password" type="password" autocomplete="current-password" required></label></p>
+  <p><button class="main">Đăng nhập</button></p>
+  <p id="msg" class="msg" role="alert"></p>
+</form>
+<script src="/static/login.js"></script>
+</body>
+</html>

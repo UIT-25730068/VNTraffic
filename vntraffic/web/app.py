@@ -7,7 +7,7 @@ Nguồn vào (tất cả thêm/xoá ngay trên web, tối đa 16 luồng cùng l
   - Video tải lên: mp4, mov, avi, mkv, webm, flv, wmv, ts, mpg, 3gp... Định dạng/codec lạ được chuyển mã bằng ffmpeg.
   - Video mẫu trong data/samples (demo khi chưa có camera).
 
-Bảo mật: đăng nhập HTTP Basic (TRAFFIC_USER / TRAFFIC_PASSWORD), bắt buộc khi nghe ngoài 127.0.0.1; chặn SSRF cho link;
+Bảo mật: trang đăng nhập, 1 tài khoản đặt trong .env (APP_USER / APP_PASSWORD), phiên giữ bằng cookie; chặn SSRF cho link;
 chỉ mở file trong data/; giới hạn dung lượng tải lên; CSP chặt (không script nội tuyến).
 """
 from __future__ import annotations
@@ -22,11 +22,12 @@ from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import HTMLResponse, Response
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from .. import config, db
+from ..envfile import load_env, set_env
 from ..storage import cleanup_old
 from urllib.parse import urlsplit
 
@@ -93,6 +94,8 @@ class FailLimiter:
 
 
 SAFE_METHODS = ('GET', 'HEAD', 'OPTIONS')
+PUBLIC_PATHS = ('/login', '/api/login', '/api/health')      # thêm /static/: không chứa dữ liệu
+COOKIE, SESSION_S = 'vnt_session', 12 * 3600
 
 
 def create_app(hub: Hub, auth: tuple[str, str] | None = None, allow_any_file: bool = False, max_upload_mb: int = 2048,
@@ -108,12 +111,9 @@ def create_app(hub: Hub, auth: tuple[str, str] | None = None, allow_any_file: bo
 
     app = FastAPI(title="Giao thông Việt Nam", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
     max_bytes = max_upload_mb << 20
-    expected = None
-    if auth:
-        import base64
-        expected = ('Basic ' + base64.b64encode(f"{auth[0]}:{auth[1]}".encode()).decode()).encode()
-
     limiter = app.state.limiter = FailLimiter()
+    sessions: dict[str, float] = {}               # token -> lúc hết hạn; nằm trong bộ nhớ nên khởi động lại thì đăng nhập lại
+    app.state.sessions = sessions
 
     def reject(status: int, text: str, headers: dict | None = None) -> Response:
         return Response(text, status_code=status, headers=headers or {})
@@ -124,23 +124,20 @@ def create_app(hub: Hub, auth: tuple[str, str] | None = None, allow_any_file: bo
         host = urlsplit('//' + request.headers.get('host', '')).hostname or ''
         origin = request.headers.get('origin')
         clen = request.headers.get('content-length', '')
+        path = request.scope['path']              # không dùng request.url.path: nó ghép từ tiêu đề Host do client gửi
         if allowed_hosts is not None and host not in allowed_hosts:
             resp = reject(400, 'Host không hợp lệ')
-        elif expected is not None and request.url.path != '/api/health' and limiter.blocked(who):
-            resp = reject(429, 'Quá nhiều lần đăng nhập sai, thử lại sau 1 phút')
-        elif expected is not None and request.url.path != '/api/health' and not secrets.compare_digest(
-                request.headers.get('authorization', '').encode(), expected):
-            if request.headers.get('authorization'):
-                limiter.fail(who)
-            resp = reject(401, 'Cần đăng nhập', {'WWW-Authenticate': 'Basic realm="Giao thong"'})
+        elif (auth and path not in PUBLIC_PATHS and not path.startswith('/static/')
+              and sessions.get(request.cookies.get(COOKIE, ''), 0) <= time.monotonic()):
+            resp = RedirectResponse('/login', 303) if path == '/' else reject(401, 'Cần đăng nhập')
         elif request.method not in SAFE_METHODS and (
                 request.headers.get('x-traffic') != '1'
                 or (origin is not None and urlsplit(origin).netloc != request.headers.get('host'))
                 or request.headers.get('sec-fetch-site', 'same-origin') not in ('same-origin', 'none')):
             resp = reject(403, 'Yêu cầu ghi bị từ chối (thiếu X-Traffic hoặc khác nguồn gốc)')
-        elif request.url.path == '/api/upload' and not (clen.isascii() and clen.isdigit()):
+        elif path == '/api/upload' and not (clen.isascii() and clen.isdigit()):
             resp = reject(411, 'Tải lên phải kèm Content-Length hợp lệ (không nhận kiểu chunked)')
-        elif request.url.path == '/api/upload' and int(clen) > max_bytes + (1 << 20):
+        elif path == '/api/upload' and int(clen) > max_bytes + (1 << 20):
             resp = reject(413, f"Tổng dung lượng mỗi lần tải lên tối đa {max_upload_mb} MB")
         else:
             resp = await call_next(request)
@@ -174,6 +171,37 @@ def create_app(hub: Hub, auth: tuple[str, str] | None = None, allow_any_file: bo
     def index():
         html = (STATIC / 'index.html').read_text(encoding='utf-8')
         return html.replace('__DEVICE__', str(hub.models.device)).replace('__MAX__', str(config.MAX_SOURCES))
+
+    @app.get('/login', response_class=HTMLResponse)
+    def login_page():
+        if not auth:
+            return RedirectResponse('/', 303)
+        return (STATIC / 'login.html').read_text(encoding='utf-8')
+
+    @app.post('/api/login')
+    def login(request: Request, response: Response, username: str = Form(''), password: str = Form('')):
+        who = request.client.host if request.client else '?'
+        if limiter.blocked(who):
+            raise HTTPException(429, 'Quá nhiều lần đăng nhập sai, thử lại sau 1 phút')
+        ok = bool(auth)
+        if auth:                                   # so sánh cả hai, thời gian không phụ thuộc chỗ sai
+            ok = secrets.compare_digest(username.encode(), auth[0].encode()) & secrets.compare_digest(password.encode(), auth[1].encode())
+        if not ok:
+            limiter.fail(who)
+            raise HTTPException(401, 'Sai tài khoản hoặc mật khẩu')
+        now = time.monotonic()
+        for old in [t for t, exp in list(sessions.items()) if exp <= now]:
+            sessions.pop(old, None)
+        token = secrets.token_urlsafe(32)
+        sessions[token] = now + SESSION_S
+        response.set_cookie(COOKIE, token, max_age=SESSION_S, httponly=True, samesite='strict')
+        return {'ok': True}
+
+    @app.post('/api/logout')
+    def logout(request: Request, response: Response):
+        sessions.pop(request.cookies.get(COOKIE, ''), None)
+        response.delete_cookie(COOKIE)
+        return {'ok': True}
 
     @app.get('/api/health')
     def health():
@@ -339,16 +367,19 @@ def retention_loop(hub: Hub, days: float) -> None:
 
 def serve(args, defaults) -> int:
     import uvicorn
-    user, password = os.environ.get('TRAFFIC_USER', 'admin'), os.environ.get('TRAFFIC_PASSWORD', '')
+    env = load_env()
+    user = os.environ.get('TRAFFIC_USER') or env.get('APP_USER') or 'admin'
+    password = os.environ.get('TRAFFIC_PASSWORD') or env.get('APP_PASSWORD')
+    if not password:
+        password = secrets.token_urlsafe(12)
+        set_env('APP_PASSWORD', password)
+        print(f"[INFO] Đã tạo mật khẩu đăng nhập, ghi trong .env: tài khoản {user}, mật khẩu {password}", flush=True)
     loopback = args.host in LOOPBACK
-    if not loopback and not password:
-        print("[ERROR] Server nghe ngoài 127.0.0.1 thì bắt buộc đặt mật khẩu: export TRAFFIC_PASSWORD='...' (tuỳ chọn TRAFFIC_USER).")
-        return 2
     hub = Hub(defaults, allow_private_urls=args.allow_private_urls or loopback)
     threading.Thread(target=retention_loop, args=(hub, args.retention_days), daemon=True).start()
     extra = set(args.allowed_host or [])
     hosts = ({'127.0.0.1', 'localhost', '::1'} | extra) if loopback else (extra or None)
-    app = create_app(hub, (user, password) if password else None, args.allow_any_file, args.max_upload_mb, hosts)
+    app = create_app(hub, (user, password), args.allow_any_file, args.max_upload_mb, hosts)
     print(f"[INFO] Mở http://{'127.0.0.1' if loopback else args.host}:{args.port}  (thiết bị tính toán: {hub.models.device})", flush=True)
     uvicorn.run(app, host=args.host, port=args.port, log_level='warning')
     return 0

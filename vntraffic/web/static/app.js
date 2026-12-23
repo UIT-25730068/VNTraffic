@@ -40,6 +40,7 @@ document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () 
   document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('on', x === b));
   ['link', 'upload', 'demo'].forEach((t) => $('pane-' + t).classList.toggle('hide', t !== b.dataset.tab));
 }));
+$('btn-logout').addEventListener('click', async () => { await fetch('/api/logout', { method: 'POST', headers: WRITE }); location.href = '/login'; });
 $('btn-add').addEventListener('click', () => send('/api/sources', form({ value: $('src').value, name: $('name').value }), $('btn-add')));
 $('btn-demo').addEventListener('click', () => send('/api/demo', form({ n: $('demo-n').value }), $('btn-demo')));
 $('btn-up').addEventListener('click', () => {
@@ -232,7 +233,11 @@ function renderSummary(stats) {
 
 async function refresh() {
   let st;
-  try { st = await (await fetch('/api/status')).json(); } catch (e) { return; }
+  try {
+    const r = await fetch('/api/status');
+    if (r.status === 401) { location.href = '/login'; return; }
+    st = await r.json();
+  } catch (e) { return; }
   $('samples').textContent = (st.samples || []).join(', ') || 'chưa có file trong data/samples';
   const seen = new Set();
   st.sources.forEach((s) => {

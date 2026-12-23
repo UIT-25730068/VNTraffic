@@ -21,5 +21,6 @@ Chạy kiểm thử tính năng bằng `python tests/run_tests.py direction`.
 
 - Lần chạy đầu, `python run.py web` tự tạo file `.env` từ `.env.example`. File `.env` không được đưa lên git.
 - Điền `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASSWORD` (xin giá trị từ nhóm). Để trống thì chỉ ghi CSV.
+- Đăng nhập web: tài khoản `APP_USER` (mặc định `admin`). Nếu `APP_PASSWORD` để trống, chương trình tự sinh, in ra màn hình một lần và ghi vào `.env`. Phiên đăng nhập hết hạn sau 12 giờ.
 - Mỗi xe được ghi vào bảng `vehicle_events` (tự tạo), song song với `vehicles.csv`. Kết nối database bắt buộc có TLS.
 - Dòng quá 30 ngày (`--retention-days`) tự xoá khi web đang chạy.
