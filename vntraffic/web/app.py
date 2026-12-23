@@ -26,7 +26,7 @@ from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from .. import config
+from .. import config, db
 from ..storage import cleanup_old
 from urllib.parse import urlsplit
 
@@ -317,7 +317,7 @@ def create_app(hub: Hub, auth: tuple[str, str] | None = None, allow_any_file: bo
 
 
 def retention_loop(hub: Hub, days: float) -> None:
-    """Chạy nền: xoá ảnh biển số và video tải lên cũ hơn `days` ngày, lúc khởi động và mỗi giờ."""
+    """Chạy nền: xoá ảnh biển số, video tải lên và dòng database cũ hơn `days` ngày, lúc khởi động và mỗi giờ."""
     while True:
         try:
             keep = [w.source for w in list(hub.workers.values()) if isinstance(w.source, str)]
@@ -328,6 +328,11 @@ def retention_loop(hub: Hub, days: float) -> None:
                 print(f"[INFO] Đã xoá {n} file cũ hơn {days:g} ngày", flush=True)
         except Exception as e:                                                      # luồng dọn dữ liệu không được phép chết
             print(f"[WARNING] Dọn dữ liệu cũ lỗi: {safe_err(e)}", flush=True)
+        try:
+            if db.WRITER and (n := db.WRITER.purge(days)):
+                print(f"[INFO] Đã xoá {n} dòng database cũ hơn {days:g} ngày", flush=True)
+        except Exception as e:
+            print(f"[WARNING] Dọn database lỗi: {safe_err(e)}", flush=True)
         if hub.stop_event.wait(3600):
             return
 
