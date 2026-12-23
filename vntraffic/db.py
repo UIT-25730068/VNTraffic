@@ -14,9 +14,10 @@ import time
 from .envfile import load_env
 from .utils import safe_err
 
+TIME_ZONE = '+07:00'       # giờ Việt Nam: created_at (DATETIME) hiện đúng giờ ở mọi công cụ xem database
 SCHEMA = """CREATE TABLE IF NOT EXISTS vehicle_events (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
-  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   session VARCHAR(190) NOT NULL,
   track_id INT NOT NULL,
   vclass VARCHAR(64),
@@ -52,7 +53,7 @@ def connect(env: dict):
     ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
     conn = pymysql.connect(host=env['DB_HOST'], port=int(env.get('DB_PORT') or 3306), user=env['DB_USER'],
                            password=env['DB_PASSWORD'], database=env['DB_NAME'], charset='utf8mb4', ssl=ctx,
-                           connect_timeout=10, read_timeout=30, write_timeout=30)
+                           connect_timeout=10, read_timeout=30, write_timeout=30, init_command=f"SET time_zone = '{TIME_ZONE}'")
     with conn.cursor() as cur:
         cur.execute("SHOW SESSION STATUS LIKE 'Ssl_cipher'")
         if not (cur.fetchone() or ('', ''))[1]:
@@ -118,6 +119,11 @@ class DbWriter:
             conn.close()
 
 
+def _flush_at_exit(writer: DbWriter) -> None:
+    if not writer.flush():
+        print(f'[WARNING] Còn {writer.q.unfinished_tasks} dòng chưa ghi được vào database (vẫn có trong CSV)', flush=True)
+
+
 def start() -> 'DbWriter | None':
     global WRITER
     env = load_env()
@@ -126,6 +132,6 @@ def start() -> 'DbWriter | None':
         print(f"[INFO] Chưa cấu hình database (thiếu {', '.join(missing)} trong .env): chỉ ghi CSV", flush=True)
         return None
     WRITER = DbWriter(env)
-    atexit.register(WRITER.flush)
+    atexit.register(_flush_at_exit, WRITER)
     print(f"[INFO] Ghi kết quả vào database {env['DB_NAME']}", flush=True)
     return WRITER
