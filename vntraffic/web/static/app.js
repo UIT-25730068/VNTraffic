@@ -201,7 +201,7 @@ function updateTile(t, s) {
     keep.push(setRow(t, 'red', 'Vượt đèn đỏ', kv(s.vuot_den_do)));
   }
   if (s.nguoc_chieu !== undefined) {
-    keep.push(setRow(t, 'wrong', 'Đi ngược chiều', s.nguoc_chieu + ' xe',
+    keep.push(setRow(t, 'wrong', 'Đi ngược chiều', kv(s.nguoc_chieu),
       'Chỉ dùng trên đường một chiều hoặc khi camera nhìn một chiều xe chạy. Chế độ tự học cần ít nhất 12 xe để xác định chiều chủ đạo.'));
   }
   if (s.anh_nguoc_chieu) {
