@@ -59,6 +59,25 @@ class EnvTests(unittest.TestCase):
             self.assertEqual(load_env(path, path)['DB_HOST'], 'khac')
 
 
+class ConnectTests(unittest.TestCase):
+    ENV = {'DB_HOST': 'h', 'DB_USER': 'u', 'DB_PASSWORD': 'p', 'DB_NAME': 'n'}
+
+    def connect(self, cipher):
+        conn = mock.MagicMock()
+        conn.cursor.return_value.__enter__.return_value.fetchone.return_value = ('Ssl_cipher', cipher)
+        fake = mock.Mock(connect=mock.Mock(return_value=conn))
+        with mock.patch.dict(sys.modules, {'pymysql': fake}):
+            db.connect(self.ENV)
+        return fake.connect.call_args.kwargs
+
+    def test_gio_viet_nam(self):
+        self.assertEqual(self.connect('TLS_AES_256_GCM_SHA384')['init_command'], "SET time_zone = '+07:00'")
+
+    def test_khong_ma_hoa_thi_tu_choi(self):
+        with self.assertRaises(ConnectionError):
+            self.connect('')
+
+
 class WriterTests(unittest.TestCase):
     RECORD = {'track_id': 7, 'loai_xe': 'xe máy', 'bien_so': '59X1-123.45', 'bien_so_conf': 0.9, 'nguoc_chieu': 0}
 
