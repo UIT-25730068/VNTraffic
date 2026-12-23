@@ -1,4 +1,5 @@
-"""Kiểm thử vntraffic/web/utils.py: tên file, che mật khẩu, phân loại nguồn, chặn địa chỉ nội bộ. Không dùng mạng."""
+"""Kiểm thử vntraffic/utils.py: tên file, che mật khẩu, phân loại nguồn, chặn địa chỉ nội bộ. Không dùng mạng."""
+import hashlib
 import os
 import socket
 import tempfile
@@ -7,12 +8,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from vntraffic import config
-from vntraffic.web.utils import (_CheckedRedirect, check_url, final_url, is_inside, is_live_source, is_remote_file, is_url, mask_url,
-                                 safe_err, slug, strip_accents)
+from vntraffic.utils import (_CheckedRedirect, check_url, download, ensure_file, final_url, is_inside, is_live_source, is_remote_file,
+                             is_url, mask_url, safe_err, slug, strip_accents)
 
 
 def resolves_to(*ips):
-    return patch('vntraffic.web.utils.socket.getaddrinfo', return_value=[(0, 0, 0, '', (ip, 0)) for ip in ips])
+    return patch('vntraffic.utils.socket.getaddrinfo', return_value=[(0, 0, 0, '', (ip, 0)) for ip in ips])
 
 
 class TextTest(unittest.TestCase):
@@ -90,7 +91,7 @@ class CheckUrlTest(unittest.TestCase):
                 check_url('http://example.com/', allow_private=True)
 
     def test_khong_phan_giai_duoc_ten(self):
-        with patch('vntraffic.web.utils.socket.getaddrinfo', side_effect=socket.gaierror), \
+        with patch('vntraffic.utils.socket.getaddrinfo', side_effect=socket.gaierror), \
                 self.assertRaisesRegex(ValueError, 'Không phân giải'):
             check_url('http://khong-co.example/')
 
@@ -122,6 +123,35 @@ class IsInsideTest(unittest.TestCase):
     def test_symlink_tro_ra_ngoai(self):
         (self.base / 'link').symlink_to(self.base.parent)
         self.assertFalse(is_inside(self.base, self.base / 'link' / 'bimat'))
+
+
+
+class EnsureFileTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / 'model.pt'
+        self.path.write_bytes(b'model')
+        self.sha = hashlib.sha256(b'model').hexdigest()
+
+    def test_dung_bam_thi_khong_tai_va_chi_bam_mot_lan(self):
+        with patch('vntraffic.utils.download') as down:
+            ensure_file(self.path, 'https://x', self.sha)
+            with patch('vntraffic.utils.sha256_of') as sha:
+                self.assertEqual(ensure_file(self.path, 'https://x', self.sha), self.path)
+        down.assert_not_called()
+        sha.assert_not_called()
+
+    def test_sai_bam_thi_bo_va_tai_lai(self):
+        self.path.write_bytes(b'bi thay')
+        with patch('vntraffic.utils.download', return_value=self.path) as down:
+            ensure_file(self.path, 'https://x', self.sha)
+        self.assertFalse(self.path.exists())
+        down.assert_called_once()
+
+    def test_chi_tai_qua_https(self):
+        with self.assertRaisesRegex(ValueError, 'https'):
+            download('http://x/model.pt', self.path)
 
 
 if __name__ == '__main__':

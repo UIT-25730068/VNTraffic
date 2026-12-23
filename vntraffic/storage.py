@@ -1,7 +1,8 @@
-"""Ghi kết quả ra đĩa: CSV từng xe, dọn dữ liệu cũ (ảnh biển số là dữ liệu cá nhân)."""
+"""Ghi kết quả ra đĩa: CSV từng xe, summary.json, dọn dữ liệu cũ (ảnh biển số là dữ liệu cá nhân)."""
 from __future__ import annotations
 
 import csv
+import json
 import os
 import time
 from pathlib import Path
@@ -10,28 +11,45 @@ from .tracks import CSV_FIELDS, VehicleTrack
 
 
 class CsvSink:
-    """with CsvSink(path) as sink: sink.write(tracks). Ghi ngay từng dòng, đóng file đúng cả khi lỗi."""
+    """with CsvSink(path) as sink: sink.write(tracks). Ghi ngay từng dòng, đóng file đúng cả khi lỗi.
+    fields: tên cột (mặc định là các cột của VehicleTrack.record()). write_rows nhận thẳng dict: khoá thừa bị bỏ, khoá thiếu để trống."""
 
-    def __init__(self, path):
+    def __init__(self, path, fields: list[str] | None = None):
         self.path = Path(path)
+        self.fields = fields or CSV_FIELDS
 
     def __enter__(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._f = open(self.path, 'w', newline='', encoding='utf-8')
-        self._w = csv.DictWriter(self._f, fieldnames=CSV_FIELDS)
+        self._f = open(self.path, 'w', newline='', encoding='utf-8-sig')     # có BOM: Excel hiện đúng tiếng Việt
+        self._w = csv.DictWriter(self._f, fieldnames=self.fields, extrasaction='ignore')
         self._w.writeheader()
         return self
 
     def write(self, tracks: list[VehicleTrack]) -> None:
-        self._w.writerows(t.record() for t in tracks)
+        self.write_rows(t.record() for t in tracks)
+
+    def write_rows(self, rows) -> None:
+        self._w.writerows(rows)
         self._f.flush()
 
     def __exit__(self, *exc):
         self._f.close()
 
 
+def write_summary(path, summary: dict) -> None:
+    """Ghi JSON giữ nguyên dấu tiếng Việt, qua file tạm nên dừng giữa chừng cũng không để lại file hỏng."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + '.tmp')
+    tmp.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding='utf-8')
+    os.replace(tmp, path)
+
+
 def cleanup_old(roots, days: float, keep=()) -> int:
-    """Xoá file trong roots cũ hơn `days` ngày (trừ file đang dùng), rồi xoá thư mục rỗng. Trả về số file đã xoá."""
+    """Xoá file trong roots cũ hơn `days` ngày (trừ file đang dùng), rồi xoá thư mục rỗng. Trả về số file đã xoá.
+    days <= 0 nghĩa là tắt dọn dẹp (không phải xoá tất cả)."""
+    if days <= 0:
+        return 0
     cutoff, keep, n = time.time() - days * 86400, {os.path.abspath(k) for k in keep}, 0
     for root in map(str, roots):
         if not os.path.isdir(root):

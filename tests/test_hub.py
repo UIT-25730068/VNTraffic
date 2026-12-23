@@ -1,4 +1,5 @@
 """Kiểm thử vntraffic/web/hub.py: quản lý nguồn và luồng xử lý, dùng detector giả."""
+import csv
 import tempfile
 import threading
 import unittest
@@ -12,9 +13,10 @@ import numpy as np
 from vntraffic import config
 from vntraffic.config import AnalyzerOptions
 from vntraffic.detection import Detection
-from vntraffic.taxonomy import CAR, VEHICLES
-from vntraffic.web.hub import MAX_SOURCES, Hub, TrafficWorker, class_legend, video_time
-from vntraffic.web.media import ResolvedSource
+from vntraffic.media import ResolvedSource
+from vntraffic.taxonomy import VEHICLES
+from vntraffic.web import hub as hub_module
+from vntraffic.web.hub import Hub, TrafficWorker, class_legend, video_time
 
 
 class MovingCar:
@@ -23,14 +25,14 @@ class MovingCar:
     def __init__(self):
         self.y = 20
 
-    def detect(self, frame):
+    def detect(self, frame, hires=False):
         self.y += 7
-        return [Detection(1, (10, self.y - 10, 30, self.y), 0.9, CAR)]
+        return [Detection(1, (10, self.y - 10, 30, self.y), 0.9, VEHICLES['car'])]
 
 
 def make_hub(detector=MovingCar, **kwargs):
-    models = SimpleNamespace(detector=lambda options: detector(), infer_lock=threading.Lock(), device='cpu')
-    return Hub(AnalyzerOptions(detector='coco'), models=models, **kwargs)
+    models = SimpleNamespace(detector=lambda options: detector(), restorer=lambda options: None, infer_lock=threading.Lock(), device='cpu')
+    return Hub(AnalyzerOptions(detector='coco', plates=False, enhance='off'), models=models, **kwargs)
 
 
 class HelperTest(unittest.TestCase):
@@ -43,7 +45,7 @@ class HelperTest(unittest.TestCase):
     def test_chu_giai_mau_css(self):
         legend = {x['key']: x for x in class_legend()}
         self.assertEqual(len(legend), len(VEHICLES))
-        self.assertEqual(legend['truck']['color'], '#ff0000')                 # BGR (0, 0, 255) là màu đỏ
+        self.assertEqual(legend['ambulance']['color'], '#ff0000')             # BGR (0, 0, 255) là màu đỏ
 
 
 class AddSourceTest(unittest.TestCase):
@@ -82,9 +84,9 @@ class AddSourceTest(unittest.TestCase):
         self.assertEqual((w.source, w.name, w.kind), ('https://cdn/a.mp4', 'Ngã tư', 'link'))
 
     def test_gioi_han_so_nguon(self):
-        for _ in range(MAX_SOURCES):
+        for _ in range(config.MAX_SOURCES):
             self.hub.add_source('0')
-        with self.assertRaisesRegex(ValueError, str(MAX_SOURCES)):
+        with self.assertRaisesRegex(ValueError, str(config.MAX_SOURCES)):
             self.hub.add_source('0')
         self.hub.workers[1].status = 'finished'                               # một nguồn xong thì nhường chỗ
         self.hub.add_source('0')
@@ -108,11 +110,16 @@ class OptionsTest(unittest.TestCase):
         hub = make_hub()
         o = hub.options_for(conf=0.5, detector=None)
         self.assertEqual((o.conf, o.detector), (0.5, 'coco'))
-        self.assertEqual(hub.defaults.conf, 0.25)
+        self.assertIsNone(hub.defaults.conf)
 
-    def test_detector_la(self):
-        with self.assertRaises(ValueError):
-            make_hub().options_for(detector='yolo99')
+    def test_gia_tri_sai(self):
+        for bad in ({'detector': 'yolo99'}, {'enhance': 'x'}, {'flow': 'diagonal'}, {'imgsz': 100}, {'light': '2,2'},
+                    {'stop_line': 'x'}, {'light_schedule': '9-1'}):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                make_hub().options_for(**bad)
+
+    def test_co_anh_0_la_tu_chon(self):
+        self.assertIsNone(make_hub().options_for(imgsz=0).imgsz)
 
 
 class WorkerRunTest(unittest.TestCase):
@@ -120,6 +127,9 @@ class WorkerRunTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.path = Path(tmp.name) / 'a.avi'
+        p = patch.object(hub_module, 'WEB_OUT', Path(tmp.name) / 'web')
+        p.start()
+        self.addCleanup(p.stop)
         writer = cv2.VideoWriter(str(self.path), cv2.VideoWriter_fourcc(*'MJPG'), 10, (1280, 100))
         for _ in range(8):
             writer.write(np.zeros((100, 1280, 3), np.uint8))
@@ -136,11 +146,13 @@ class WorkerRunTest(unittest.TestCase):
         w = self.run_worker(hub)
         info = w.info()
         self.assertEqual((info['status'], info['error'], info['frames']), ('finished', '', 8))
-        self.assertEqual(info['xe_theo_loai'], {'Ô tô con': 1})
-        self.assertEqual(info['qua_vach'], {'Ô tô con (xuôi)': 1})
+        self.assertEqual(info['xe_theo_loai'], {'ô tô con': 1})
+        self.assertEqual(info['qua_vach'], {'ô tô con (xuôi)': 1})
         self.assertEqual(info['trong_khung'], {})
         self.assertIsNone(w.analyzer.detector)                                # đã nhả model
-        self.assertEqual(hub.stats(), {'xe_theo_loai': {'Ô tô con': 1}, 'tong_xe': 1, 'nguon': 1})
+        with open(w.out_dir / 'vehicles.csv', encoding='utf-8-sig', newline='') as f:
+            self.assertEqual([r['qua_vach'] for r in csv.DictReader(f)], ['xuôi'])
+        self.assertEqual(hub.stats(), {'xe_theo_loai': {'ô tô con': 1}, 'tong_xe': 1, 'so_bien': 0, 'nguon': 1})
         jpeg = cv2.imdecode(np.frombuffer(w.jpeg, np.uint8), cv2.IMREAD_COLOR)
         self.assertEqual(jpeg.shape[1], 960)                                  # ảnh cho trình duyệt được thu nhỏ
 
@@ -158,16 +170,22 @@ class WorkerRunTest(unittest.TestCase):
 
     def test_loi_khi_dang_xu_ly(self):
         class Broken:
-            def detect(self, frame):
+            def detect(self, frame, hires=False):
                 raise RuntimeError('hỏng GPU')
         w = self.run_worker(make_hub(Broken))
         self.assertEqual(w.status, 'error')
         self.assertIn('hỏng GPU', w.error)
         self.assertFalse(w.reader.is_alive())
 
+    def test_dem_ca_xe_da_roi_khung_va_xe_dang_thay(self):
+        w = TrafficWorker(make_hub(), 1, 'thử', 0, False, False, AnalyzerOptions())
+        w.totals.update(['ô tô con'])
+        w.analyzer = SimpleNamespace(tracks={i: SimpleNamespace(vclass=VEHICLES['car'], confirmed=ok) for i, ok in enumerate((True, False))})
+        self.assertEqual(w.counts(), {'ô tô con': 2})
+
     def test_xe_thoang_qua_chua_tinh(self):
         class Flicker(MovingCar):
-            def detect(self, frame):
+            def detect(self, frame, hires=False):
                 found = super().detect(frame)
                 return found if self.y <= 34 else []                          # chỉ thấy ở 2 khung đầu
         self.assertEqual(self.run_worker(make_hub(Flicker)).info()['xe_theo_loai'], {})
