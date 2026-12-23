@@ -24,35 +24,66 @@ def fake_worker(sid):
                            info=lambda: {'sid': sid, 'xe_theo_loai': {}}, jpeg=None)
 
 
-def make_client(auth=AUTH, hosts=None, allow_private=False, max_upload_mb=1):
+def login(c, user=AUTH[0], password=AUTH[1]):
+    return c.post('/api/login', data={'username': user, 'password': password}, headers=WRITE)
+
+
+def make_client(auth=AUTH, hosts=None, allow_private=False, max_upload_mb=1, logged_in=True):
     hub = Hub(allow_private_urls=allow_private)
     app = create_app(hub, auth, False, max_upload_mb, hosts)
-    return hub, TestClient(app, base_url='http://127.0.0.1')
+    c = TestClient(app, base_url='http://127.0.0.1')
+    if auth and logged_in:
+        assert login(c).status_code == 200
+    return hub, c
 
 
 class AuthTests(unittest.TestCase):
     def setUp(self):
-        self.hub, self.c = make_client()
+        self.hub, self.c = make_client(logged_in=False)
 
-    def test_khong_dang_nhap_bi_chan(self):
-        r = self.c.get('/api/status')
-        self.assertEqual(r.status_code, 401)
-        self.assertIn('Basic', r.headers['www-authenticate'])
+    def test_chua_dang_nhap_bi_chan(self):
+        self.assertEqual(self.c.get('/api/status').status_code, 401)
+        self.assertEqual(self.c.get('/api/plates.csv').status_code, 401)
+        r = self.c.get('/', follow_redirects=False)
+        self.assertEqual((r.status_code, r.headers['location']), (303, '/login'))
+
+    def test_trang_cong_khai(self):
+        for p in ('/api/health', '/login', '/static/login.js'):
+            self.assertEqual(self.c.get(p).status_code, 200, p)
 
     def test_sai_mat_khau(self):
-        self.assertEqual(self.c.get('/api/status', auth=('admin', 'sai')).status_code, 401)
+        self.assertEqual(login(self.c, password='sai').status_code, 401)
+        self.assertEqual(login(self.c, user='khac').status_code, 401)
+        self.assertEqual(self.c.get('/api/status').status_code, 401)
 
-    def test_dung_mat_khau(self):
-        self.assertEqual(self.c.get('/api/status', auth=AUTH).status_code, 200)
+    def test_dang_nhap_roi_dang_xuat(self):
+        cookie = login(self.c).headers['set-cookie'].lower()
+        self.assertIn('httponly', cookie)
+        self.assertIn('samesite=strict', cookie)
+        self.assertEqual(self.c.get('/api/status').status_code, 200)
+        token = self.c.cookies['vnt_session']
+        self.assertEqual(self.c.post('/api/logout', headers=WRITE).status_code, 200)
+        self.c.cookies.set('vnt_session', token)                       # cookie cũ dùng lại cũng không được
+        self.assertEqual(self.c.get('/api/status').status_code, 401)
 
-    def test_health_khong_can_dang_nhap(self):
-        self.assertEqual(self.c.get('/api/health').status_code, 200)
+    def test_phien_het_han(self):
+        login(self.c)
+        sessions = self.c.app.state.sessions
+        for token in sessions:
+            sessions[token] = 0
+        self.assertEqual(self.c.get('/api/status').status_code, 401)
+
+    def test_dang_nhap_tu_trang_khac_bi_chan(self):
+        r = self.c.post('/api/login', data={'username': AUTH[0], 'password': AUTH[1]})     # thiếu X-Traffic
+        self.assertEqual(r.status_code, 403)
+
+    def test_host_gia_duong_dan_khong_qua_mat_duoc(self):
+        self.assertEqual(self.c.get('/api/status', headers={'Host': '127.0.0.1/static/?'}).status_code, 401)
 
     def test_khoa_sau_nhieu_lan_sai(self):
         for _ in range(10):
-            self.assertEqual(self.c.get('/api/status', auth=('admin', 'sai')).status_code, 401)
-        self.assertEqual(self.c.get('/api/status', auth=('admin', 'sai')).status_code, 429)
-        self.assertEqual(self.c.get('/api/status', auth=AUTH).status_code, 429)      # đang khoá thì mật khẩu đúng cũng chưa vào
+            self.assertEqual(login(self.c, password='sai').status_code, 401)
+        self.assertEqual(login(self.c).status_code, 429)               # đang khoá thì mật khẩu đúng cũng chưa vào
 
     def test_khong_dat_mat_khau_thi_mo(self):
         _, c = make_client(auth=None)
@@ -64,13 +95,13 @@ class CsrfTests(unittest.TestCase):
         self.hub, self.c = make_client()
 
     def post(self, headers=None, **kw):
-        return self.c.post('/api/sources', data={'value': ''}, auth=AUTH, headers=headers or {}, **kw)
+        return self.c.post('/api/sources', data={'value': ''}, headers=headers or {}, **kw)
 
     def test_thieu_x_traffic(self):
         self.assertEqual(self.post().status_code, 403)
 
     def test_xoa_thieu_x_traffic(self):
-        self.assertEqual(self.c.delete('/api/sources/1', auth=AUTH).status_code, 403)
+        self.assertEqual(self.c.delete('/api/sources/1').status_code, 403)
 
     def test_origin_la_trang_khac(self):
         self.assertEqual(self.post({**WRITE, 'Origin': 'http://evil.example'}).status_code, 403)
@@ -86,24 +117,24 @@ class CsrfTests(unittest.TestCase):
         self.assertEqual(r.status_code, 422)             # qua được lớp chống CSRF, rớt ở bước kiểm tra form (nguồn rỗng)
 
     def test_get_khong_can_x_traffic(self):
-        self.assertEqual(self.c.get('/api/classes', auth=AUTH).status_code, 200)
+        self.assertEqual(self.c.get('/api/classes').status_code, 200)
 
 
 class HostAndHeaderTests(unittest.TestCase):
     def test_host_la_bi_chan(self):
         hub = Hub()
         c = TestClient(create_app(hub, AUTH, False, 1, {'127.0.0.1'}), base_url='http://evil.example')
-        self.assertEqual(c.get('/api/status', auth=AUTH).status_code, 400)
+        self.assertEqual(c.get('/api/status').status_code, 400)
 
     def test_tieu_de_bao_mat(self):
         _, c = make_client()
-        h = c.get('/', auth=AUTH).headers
+        h = c.get('/').headers
         self.assertIn("script-src 'self'", h['content-security-policy'])
         self.assertEqual(h['x-content-type-options'], 'nosniff')
         self.assertEqual(h['cache-control'], 'no-store')
 
     def test_loi_cung_co_tieu_de_bao_mat(self):
-        _, c = make_client()
+        _, c = make_client(logged_in=False)
         h = c.get('/api/status').headers                 # 401 vẫn phải có CSP
         self.assertIn('content-security-policy', h)
 
@@ -113,10 +144,10 @@ class UploadTests(unittest.TestCase):
         self.hub, self.c = make_client(max_upload_mb=1)
 
     def up(self, headers):
-        return self.c.post('/api/upload', content=b'x', auth=AUTH, headers={**WRITE, **headers})
+        return self.c.post('/api/upload', content=b'x', headers={**WRITE, **headers})
 
     def test_thieu_content_length(self):
-        r = self.c.post('/api/upload', auth=AUTH, headers={**WRITE, 'Content-Length': ''})
+        r = self.c.post('/api/upload', headers={**WRITE, 'Content-Length': ''})
         self.assertEqual(r.status_code, 411)
 
     def test_content_length_khong_phai_so(self):
@@ -130,7 +161,7 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(self.up({'Content-Length': str(10 << 20)}).status_code, 413)
 
     def test_sai_dinh_dang(self):
-        r = self.c.post('/api/upload', files={'files': ('a.exe', b'MZ', 'application/octet-stream')}, auth=AUTH, headers=WRITE)
+        r = self.c.post('/api/upload', files={'files': ('a.exe', b'MZ', 'application/octet-stream')}, headers=WRITE)
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()['added'], [])
         self.assertIn('Định dạng không hỗ trợ', r.json()['errors'][0]['loi'])
@@ -139,7 +170,7 @@ class UploadTests(unittest.TestCase):
 class SsrfTests(unittest.TestCase):
     def add(self, url, allow_private=False):
         hub, c = make_client(allow_private=allow_private)
-        r = c.post('/api/sources', data={'value': url}, auth=AUTH, headers=WRITE)
+        r = c.post('/api/sources', data={'value': url}, headers=WRITE)
         self.assertEqual(r.status_code, 200)
         return r.json()
 
@@ -183,7 +214,7 @@ class SsrfTests(unittest.TestCase):
     def test_duong_dan_out_khong_thoat_ra(self):
         _, c = make_client()
         for p in ('/out/../../etc/passwd', '/out/%2e%2e/%2e%2e/etc/passwd', '/out//etc/passwd', '/out/x.csv'):
-            self.assertEqual(c.get(p, auth=AUTH).status_code, 404, p)
+            self.assertEqual(c.get(p).status_code, 404, p)
 
 
 class PlateBoardTests(unittest.TestCase):
