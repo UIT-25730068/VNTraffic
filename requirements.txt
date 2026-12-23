@@ -9,5 +9,6 @@ rapidocr-onnxruntime>=1.4  # đọc số biển sơn trên thùng xe tải (PP-O
 fastapi>=0.110
 uvicorn>=0.30
 python-multipart>=0.0.9 # tải video lên
+PyMySQL>=1.1            # lưu kết quả vào MySQL
 httpx>=0.27             # chỉ dùng cho test (TestClient)
 # Tuỳ chọn ngoài pip: ffmpeg (chuyển mã định dạng lạ), yt-dlp (link YouTube/Facebook/TikTok)
