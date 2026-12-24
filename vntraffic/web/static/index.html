@@ -52,17 +52,17 @@
         <div class="field"><label for="o-detector">Model xe</label>
           <select id="o-detector"><option value="coco">COCO gốc</option><option value="vn" selected>Việt Nam</option></select>
           <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Việt Nam: huấn luyện trên camera giao thông TP.HCM, phát hiện xe máy đông và ban đêm tốt hơn nhiều (đo trên 3 clip: nhiều hơn 1,6 đến 3,7 lần). Cần file data/weights/vn_vehicles.pt.<br>COCO gốc: nhanh hơn nhưng bỏ sót nhiều xe máy; có thêm loại xe đạp.</span></span></div>
-        <div class="field hide"><label for="o-imgsz">Chất lượng phát hiện</label>
+        <div class="field"><label for="o-imgsz">Chất lượng phát hiện</label>
           <select id="o-imgsz"><option value="0">Tự chọn</option><option value="640">Nhanh (640)</option><option value="960">Cân bằng (960)</option><option value="1280">Chính xác nhất (1280)</option></select>
           <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Cỡ ảnh đưa vào model. 640 chạy nhanh nhưng bỏ sót xe nhỏ ở xa. 1280 chính xác nhất nhưng chậm. Máy yếu nên chọn 640 hoặc 960.</span></span></div>
-        <div class="field hide"><label for="o-enhance">Tăng độ nét khi quét</label>
+        <div class="field"><label for="o-enhance">Tăng độ nét khi quét</label>
           <select id="o-enhance"><option value="auto">Tự động</option><option value="on">Luôn bật</option><option value="off">Tắt</option></select>
           <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Tự động: đo độ nét, độ sáng, tương phản từng khung và chỉ sửa khi cần (video đã nét thì không đụng tới). Chỉ ảnh đưa vào bước phát hiện được tăng nét; chữ biển số vẫn đọc từ ảnh gốc.</span></span></div>
-        <div class="check hide"><label><input type="checkbox" id="o-refine"> Tinh chỉnh loại xe</label>
+        <div class="check"><label><input type="checkbox" id="o-refine"> Tinh chỉnh loại xe</label>
           <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Xem kỹ lại ảnh từng xe để nhận thêm taxi, xe van, xe cứu thương, limousine. Chậm hơn đáng kể.</span></span></div>
       </fieldset>
 
-      <fieldset class="hide">
+      <fieldset>
         <legend>Biển số</legend>
         <div class="check"><label><input type="checkbox" id="o-plates" checked> Đọc và chụp biển số</label>
           <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Tắt đi nếu chỉ cần đếm và phân loại xe: nhanh hơn rõ rệt. Biển số là dữ liệu cá nhân, chỉ dùng trên video được phép.</span></span></div>
@@ -74,7 +74,7 @@
           <span class="i" tabindex="0" aria-label="Giải thích">i<span class="tip" role="tooltip">Ảnh phóng to bằng Real-ESRGAN. Có thể vẽ sai chữ trên biển nhỏ, chỉ để tham khảo, không dùng làm bằng chứng.</span></span></div>
       </fieldset>
 
-      <fieldset class="hide">
+      <fieldset>
         <legend>Chiều xe và đèn đỏ</legend>
         <div class="field"><label for="o-flow">Chiều đi đúng của đường</label>
           <select id="o-flow"><option value="off">Không kiểm tra</option><option value="auto">Tự học (đường một chiều)</option><option value="down">Xe đi xuống khung hình</option><option value="up">Xe đi lên khung hình</option><option value="left">Xe đi sang trái</option><option value="right">Xe đi sang phải</option></select>
