@@ -1,4 +1,14 @@
-ultralytics>=8.3.0
-opencv-python>=4.8.0
-numpy>=1.24.0
-torch>=2.0.0
+# Python 3.12. Cài: python -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt
+ultralytics>=8.3        # YOLO + ByteTrack (kéo theo torch, torchvision)
+opencv-python>=4.10     # đọc video/camera, xử lý ảnh (cần cả opencv-contrib nếu muốn dùng thêm module)
+numpy>=1.26
+lap>=0.5.12             # ByteTrack
+onnxruntime>=1.18       # NAFNet khử mờ + fast-alpr
+fast-alpr>=0.3          # đọc biển số (YOLOv9 + CCT OCR)
+rapidocr-onnxruntime>=1.4  # đọc số biển sơn trên thùng xe tải (PP-OCR, Apache-2.0, model nằm sẵn trong gói)
+fastapi>=0.110
+uvicorn>=0.30
+python-multipart>=0.0.9 # tải video lên
+PyMySQL>=1.1            # lưu kết quả vào MySQL
+httpx>=0.27             # chỉ dùng cho test (TestClient)
+# Tuỳ chọn ngoài pip: ffmpeg (chuyển mã định dạng lạ), yt-dlp (link YouTube/Facebook/TikTok)

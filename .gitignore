@@ -1,0 +1,9 @@
+.env
+__pycache__/
+*.pyc
+data/out/
+data/uploads/
+
+.idea/
+.venv/
+data/weights/
