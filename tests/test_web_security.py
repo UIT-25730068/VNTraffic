@@ -272,5 +272,33 @@ class PlateBoardTests(unittest.TestCase):
         self.assertNotIn(',=HYPERLINK', text)
 
 
+class DemoLoopTests(unittest.TestCase):
+    """Tab "Video mẫu": chỉ phát lặp khi người dùng tích "Phát lặp" (trước đây luôn bị ép phát lặp)."""
+
+    def loop_passed(self, **data):
+        hub, c = make_client()
+        calls = []
+
+        def add_source(value, name='', realtime=False, loop=False, options=None, allow_any_file=False):
+            calls.append(loop)
+            return SimpleNamespace(info=lambda: {'sid': len(calls)})
+
+        hub.demo_sources = lambda n=4: ['mau-1.mp4', 'mau-2.mp4']
+        hub.add_source = add_source
+        r = c.post('/api/demo', data={'n': '2', **data}, headers=WRITE)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(len(r.json()['added']), 2)
+        return calls
+
+    def test_mac_dinh_khong_phat_lap(self):
+        self.assertEqual(self.loop_passed(), [False, False])
+
+    def test_khong_tich_phat_lap(self):
+        self.assertEqual(self.loop_passed(loop='false'), [False, False])
+
+    def test_tich_phat_lap(self):
+        self.assertEqual(self.loop_passed(loop='true'), [True, True])
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

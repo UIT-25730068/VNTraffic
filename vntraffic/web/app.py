@@ -273,15 +273,15 @@ def create_app(hub: Hub, auth: tuple[str, str] | None = None, allow_any_file: bo
         return {'added': added, 'errors': errors}
 
     @app.post('/api/demo')
-    def demo(n: int = Form(4), realtime: bool = Form(True), detector: str = Form('vn'), enhance: str = Form('auto'), plates: bool = Form(True),
-             refine: bool = Form(False), deblur: bool = Form(False), ai_sr: bool = Form(False), imgsz: int = Form(0),
+    def demo(n: int = Form(4), realtime: bool = Form(True), loop: bool = Form(False), detector: str = Form('vn'), enhance: str = Form('auto'),
+             plates: bool = Form(True), refine: bool = Form(False), deblur: bool = Form(False), ai_sr: bool = Form(False), imgsz: int = Form(0),
                     flow: str = Form('off'), body_number: bool = Form(True), redlight: bool = Form(False)):
-        """Thêm video mẫu phát lặp như camera (khi chưa có RTSP)."""
+        """Thêm video mẫu (khi chưa có camera). Chỉ phát lặp khi người dùng tích "Phát lặp", giống tab Tải video lên."""
         added, errors = [], []
         for p in hub.demo_sources(max(1, min(n, config.MAX_SOURCES))):
             try:
                 o = parse_options(detector, enhance, plates, refine, deblur, ai_sr, imgsz, flow, body_number, redlight)
-                added.append(hub.add_source(p, '', realtime, True, o, allow_any_file).info())
+                added.append(hub.add_source(p, '', realtime, loop, o, allow_any_file).info())
             except ValueError as e:
                 errors.append({'nguon': Path(p).name, 'loi': str(e)})
         return {'added': added, 'errors': errors}
